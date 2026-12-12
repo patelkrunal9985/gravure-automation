@@ -1050,13 +1050,32 @@ const SO_FIELD_GROUPS = [
 
 async function fetchAndVerifySO(so) {
   const s = state.settings;
-  // Use relative /api/ path — served through local proxy which forwards to ERP
+
+  // Never fire a request we know will fail. With no saved credentials the ERP
+  // answers 401 AuthenticationError, and the browser shows only
+  // "Failed to load resource: 401" — which tells the operator nothing.
+  if (!s.erpKey || !s.erpSecret) {
+    showToast('ERP credentials not set. Open Settings → ERP, enter the API key and secret, then save.', 'warn');
+    showView('v-settings');
+    return null;
+  }
+
+  // Use relative /api/ path — served through the local proxy which forwards to ERP
   // No CORS issues since proxy is same-origin
   // Request only Sales Order header fields - exclude Graphics Details, Engraving Details,
   // Proofing Details child tables; exclude financial info and item details
   const url = "/api/resource/Sales%20Order/" + encodeURIComponent(so) + "?fields=[" + SO_HEADER_FIELDS.map(f=>'"'+f+'"').join(',') + "]";
   try {
     const res = await fetch(url, { headers: { 'Authorization': `token ${s.erpKey}:${s.erpSecret}`, 'Accept': 'application/json' } });
+    if (res.status === 401 || res.status === 403) {
+      showToast('ERP rejected the credentials (401). Check the API key and secret in Settings → ERP.', 'error');
+      showView('v-settings');
+      return null;
+    }
+    if (res.status === 404) {
+      showToast(`Sales Order ${so} does not exist in ERP`, 'error');
+      return null;
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
     const data = await res.json();
     return data.data;
@@ -1397,6 +1416,7 @@ async function testERPConnection() {
     // Use proxy (same origin) — no CORS issues
     const res = await fetch("/api/method/frappe.auth.get_logged_user", { headers: { 'Authorization': `token ${key}:${secret}` } });
     if (res.ok) { $('#erpTestResult').textContent = '✅ Connected'; $('#erpTestResult').style.color = '#4ade80'; }
+    else if (res.status === 401 || res.status === 403) { $('#erpTestResult').textContent = '❌ 401 — API key or secret is wrong'; $('#erpTestResult').style.color = '#fb7185'; }
     else { $('#erpTestResult').textContent = `❌ HTTP ${res.status}`; $('#erpTestResult').style.color = '#fb7185'; }
   } catch (e) { $('#erpTestResult').textContent = `❌ ${e.message}`; $('#erpTestResult').style.color = '#fb7185'; }
 }
