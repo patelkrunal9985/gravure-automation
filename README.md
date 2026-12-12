@@ -81,23 +81,27 @@ The deployed site is the same dashboard, with a Pages Function
 | Pages project | `gravure-automation` |
 | Build command | `npm run build` |
 | Build output directory | `dist` |
-| Access app | `Gravure Automation` — `b0b76410-e60f-4740-9765-e21ee75cd88b` |
-| Access IdP | One-time PIN (team domain `kerp.cloudflareaccess.com`) |
-| Session length | 24h |
+| Access gate | **none** — the site is publicly reachable by design |
 
-### Cloudflare Access (already configured)
+### Security posture (deliberate, accepted)
 
-The site is **not public**. Both `gravure-automation.pages.dev` and
-`*.gravure-automation.pages.dev` (every preview deploy) sit behind an Access
-`Allow` policy with a one-time PIN sent by email.
+Cloudflare Access was configured and then **removed on request**. The site is
+public. Everyone reaches it with the normal dashboard login.
 
-**To grant a teammate access**, add their email to the policy:
+That means the only thing between a stranger and this dashboard is the
+**client-side** login in `dashboard_v4.html`:
 
-Zero Trust → **Access** → **Applications** → **Gravure Automation** → **Policies**
-→ *Allow Gravure team* → add the email under **Include**.
+- `localStorage` holds users, hashes, roles and the audit log — there is no server.
+- `admin` / `admin` is seeded in the file.
+- Any visitor can load the page and sign in as `admin`.
+- The `/api/*` proxy forwards whatever ERP credentials the caller supplies, so a
+  stranger still needs valid ERP credentials to read ERP data. They just do not
+  need permission to load the app.
 
-**To add a custom domain**, add it to the application's *Public hostname* list —
-it must be a zone on this Cloudflare account.
+If a gate is ever wanted again: Zero Trust → Access → Applications →
+Add self-hosted app → domain `gravure-automation.pages.dev` and
+`*.gravure-automation.pages.dev`, policy Allow with an email list, One-time PIN
+identity provider.
 
 ### Redeploying
 
