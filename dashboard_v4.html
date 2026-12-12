@@ -311,7 +311,7 @@ body{
 .toast.warn{background:#221902;border-color:#5c420a;color:#fbbf24}
 
 /* responsive */
-@media(max-width:1000px){
+@media(max-width:820px){
   .sidebar{width:64px}
   .sidebar .sidebar-title,.sidebar .nav-section-title,.sidebar .nav-text,.sidebar .nav-item .badge{display:none}
   .sidebar .nav-item{justify-content:center;padding:9px}
@@ -703,7 +703,23 @@ let state = {
 // ---------- UTILITIES ----------
 const $ = (sel, root=document) => root.querySelector(sel);
 const $$ = (sel, root=document) => Array.from(root.querySelectorAll(sel));
-const el = (tag, attrs={}, children=[]) => { const e=document.createElement(tag); Object.assign(e,attrs); (Array.isArray(children)?children:[children]).forEach(c=>e.append(c.nodeType?c:document.createTextNode(c))); return e; };
+const el = (tag, attrs = {}, ...children) => {
+  const e = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === undefined || value === null) continue;
+    if (key === 'class') e.className = value;
+    else if (key === 'style' && typeof value === 'object') Object.assign(e.style, value);
+    else if (key === 'html') e.innerHTML = value;
+    else if (key.startsWith('on') && typeof value === 'function') e.addEventListener(key.slice(2).toLowerCase(), value);
+    else if (key in e) e[key] = value;
+    else e.setAttribute(key, value);
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined || child === false) continue;
+    e.append(child.nodeType ? child : document.createTextNode(String(child)));
+  }
+  return e;
+};
 const toast = (msg, type='info') => { const t=$('#toast'); t.textContent=msg; t.className='toast show '+(type==='error'?'err':type==='warn'?'warn':''); setTimeout(()=>t.classList.remove('show'),3500); };
 const showToast = toast;
 const fmtDate = d => new Date(d).toLocaleString();
@@ -887,7 +903,7 @@ function renderSidebar() {
     section.items.forEach(item => {
       const perm = VIEW_ROLE_MAP[item.id];
       if (perm && !ROLE_PERMISSIONS[state.role]?.[perm]) return;
-      const a = el('a', { class: 'nav-item', 'data-view': item.id, href: '#' },
+      const a = el('a', { class: 'nav-item', 'data-view': item.id, href: '#', title: item.text },
         el('span', { class: 'nav-icon' }, item.icon),
         el('span', { class: 'nav-text' }, item.text)
       );
