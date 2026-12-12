@@ -43,3 +43,7 @@ orders/
 
 # TypeScript
 *.tsbuildinfo
+
+# Wrangler / Cloudflare local state
+.wrangler/
+.dev.vars
