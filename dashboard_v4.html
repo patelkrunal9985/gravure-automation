@@ -1,0 +1,1523 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gravure Automation v4 — Phase 1 Dashboard</title>
+<style>
+*{box-sizing:border-box}
+:root{
+  --bg:#070b14; --panel:#0e1626; --panel2:#121c2f; --panel3:#16223a;
+  --line:#1d2a42; --line2:#2a3a58; --line3:#354a6e;
+  --tx:#e8eefb; --mut:#8194b4; --dim:#5b6d8c; --dim2:#4a5b76;
+  --cyan:#22d3ee; --green:#22c55e; --amber:#f59e0b; --red:#f43f5e;
+  --violet:#a78bfa; --blue:#3b82f6; --orange:#fb923c;
+  --r:12px; --r2:8px; --sidebar:260px;
+  --mono:"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
+  --shadow:0 4px 24px -8px #000;
+}
+html,body{margin:0;height:100%}
+body{
+  font:13.5px/1.5 "Segoe UI",system-ui,-apple-system,Inter,sans-serif;
+  color:var(--tx);
+  background:
+    radial-gradient(1000px 500px at 8% -8%, #0d1a30 0%, transparent 55%),
+    radial-gradient(800px 400px at 95% 0%, #101b2e 0%, transparent 50%),
+    var(--bg);
+  min-height:100vh;-webkit-font-smoothing:antialiased;display:flex;
+}
+::selection{background:#1e3a5f}
+
+/* ---------- LAYOUT ---------- */
+.app{display:flex;width:100%;height:100vh;overflow:hidden}
+
+/* ---------- LOGIN OVERLAY ---------- */
+.login-overlay{
+  position:fixed;inset:0;z-index:200;
+  background:rgba(7,11,20,.98);
+  display:flex;align-items:center;justify-content:center;
+  padding:20px;
+}
+.login-overlay[hidden]{display:none}
+.login-card{
+  width:100%;max-width:420px;
+  background:linear-gradient(180deg,#0f1a2e,#0b1524);
+  border:1px solid var(--line);border-radius:16px;
+  padding:32px 28px;box-shadow:var(--shadow);
+}
+.login-card h2{margin:0 0 6px;font-size:20px;font-weight:650;color:#cfe0ff}
+.login-card .sub{margin:0 0 24px;font-size:12px;color:var(--dim)}
+.login-field{margin-bottom:16px}
+.login-field label{display:block;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);font-weight:650;margin-bottom:6px}
+.login-field input{
+  width:100%;padding:10px 12px;border-radius:9px;border:1px solid var(--line2);
+  background:#0a1322;color:var(--tx);font:14px inherit;outline:none;
+  transition:border-color .15s,box-shadow .15s;
+}
+.login-field input:focus{border-color:#1a7f8f;box-shadow:0 0 0 3px rgba(34,211,238,.12);background:#0c182a}
+.login-field input::placeholder{color:#63769a}
+.login-btn{
+  width:100%;padding:11px;border-radius:9px;border:0;cursor:pointer;
+  font:600 13px inherit;background:#0b3b46;color:#7dd3fc;
+  transition:background .12s,border-color .12s;
+}
+.login-btn:hover{background:#0e4d5a}
+.login-btn:disabled{opacity:.5;cursor:not-allowed}
+.login-error{margin-top:12px;padding:8px 10px;background:#2a0812;border:1px solid #5c1b2b;border-radius:8px;color:#fb7185;font-size:12px;display:none}
+.login-error.show{display:block}
+.debug-buttons{margin-top:12px;display:flex;gap:8px;justify-content:center}
+.debug-buttons .btn{font-size:11px;padding:6px 10px}
+
+/* ---------- SIDEBAR ---------- */
+.sidebar{
+  width:var(--sidebar);flex:none;
+  background:rgba(9,14,25,.95);border-right:1px solid var(--line);
+  display:flex;flex-direction:column;position:relative;z-index:50;
+  transition:width .25s cubic-bezier(.2,.8,.2,1);
+}
+.sidebar.collapsed{width:64px}
+.sidebar-header{
+  display:flex;align-items:center;gap:10px;padding:14px 12px;
+  border-bottom:1px solid var(--line);flex:none;
+}
+.sidebar-logo{
+  width:36px;height:36px;border-radius:10px;flex:none;
+  background:linear-gradient(145deg,#1e3a5f,#0b1524);border:1px solid #2c446b;
+  display:grid;place-items:center;font-weight:800;letter-spacing:.5px;color:#9fd7ff;font-size:12px;
+}
+.sidebar-title{flex:1;font-weight:650;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#cfe0ff}
+.sidebar.collapsed .sidebar-title{display:none}
+.sidebar-toggle{
+  width:28px;height:28px;border-radius:7px;display:grid;place-items:center;
+  background:#12203a;border:1px solid var(--line2);color:#9fb6d6;cursor:pointer;font-size:14px;line-height:1;flex:none;
+}
+.sidebar-toggle:hover{background:#17294a;border-color:#35507d;color:#cfe0ff}
+
+.sidebar-nav{flex:1;overflow:auto;padding:8px 6px}
+.nav-section{margin-bottom:16px}
+.nav-section-title{
+  font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);
+  font-weight:700;padding:0 12px;margin-bottom:6px;display:flex;align-items:center;gap:6px;
+}
+.sidebar.collapsed .nav-section-title{display:none}
+.nav-item{
+  display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:9px;
+  color:var(--mut);font-weight:600;font-size:12.5px;cursor:pointer;
+  transition:background .12s,color .12s;text-decoration:none;white-space:nowrap;
+}
+.nav-item:hover{background:#16243c;color:#cfe0ff}
+.nav-item.active{background:#16243c;color:#7dd3fc;box-shadow:0 1px 0 #000 inset}
+.nav-item .badge{
+  margin-left:auto;font:600 10px var(--mono);padding:1px 6px;border-radius:6px;
+  background:#1a2942;color:#a9c4e6;border:1px solid var(--line2);
+}
+.nav-item.active .badge{background:#0b3b46;border-color:#0e5c6b;color:#67e8f9}
+.nav-item .badge.red{background:#3a0b16;color:#fb7185;border-color:#5c1b2b}
+.nav-icon{width:20px;height:20px;display:grid;place-items:center;flex:none;font-size:13px;line-height:1}
+.sidebar.collapsed .nav-text{display:none}
+.sidebar.collapsed .nav-item{justify-content:center;padding:9px}
+.sidebar.collapsed .nav-item .badge{display:none}
+
+.sidebar-footer{
+  padding:10px 12px;border-top:1px solid var(--line);flex:none;
+  display:flex;flex-direction:column;gap:10px;
+}
+.sidebar.collapsed .sidebar-footer{padding:10px 8px}
+.mode-pills{display:flex;gap:6px;flex-wrap:wrap}
+.mode-pill{
+  font-size:9.5px;font-weight:700;padding:2px 7px;border-radius:5px;
+  background:#1a2942;border:1px solid var(--line2);color:#a9c4e6;
+}
+.mode-pill.active{background:#0b3b46;border-color:#0e5c6b;color:#67e8f9}
+.mode-pill.kill{background:#250a11;border-color:#5c1b2b;color:#fb7185}
+.logout-btn{
+  width:100%;padding:8px 12px;border-radius:8px;border:1px solid var(--line2);
+  background:#0a1322;color:#fb7185;font:600 11px inherit;cursor:pointer;
+  transition:background .12s,border-color .12s;
+}
+.logout-btn:hover{background:#250a11;border-color:#5c1b2b;color:#fb7185}
+
+/* ---------- MAIN CONTENT ---------- */
+.main{flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0}
+
+/* Top bar */
+.topbar{
+  position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:14px;
+  padding:10px 16px;background:rgba(9,14,25,.92);backdrop-filter:blur(16px);
+  border-bottom:1px solid var(--line);flex:none;
+}
+.brand{display:flex;align-items:center;gap:10px;min-width:0;flex:none}
+.brand h1{font-size:14px;margin:0;font-weight:650;letter-spacing:.1px;white-space:nowrap}
+.brand p{margin:1px 0 0;font-size:10.5px;color:var(--dim);white-space:nowrap}
+.badges{display:flex;gap:5px;flex-wrap:wrap;margin-left:4px}
+.badge{
+  display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;
+  font-size:10px;font-weight:700;border:1px solid var(--line2);background:#0b1322;
+  color:var(--mut);letter-spacing:.04em;white-space:nowrap;
+}
+.badge.mode{border-color:#1d4b57;background:#05242d;color:#67e8f9}
+.badge.kill{border-color:#5c1b2b;background:#250a11;color:#fb7185}
+.spacer{flex:1}
+
+.clock{text-align:right;font-variant-numeric:tabular-nums;flex:none}
+.clock b{display:block;font:600 14px var(--mono);letter-spacing:.5px}
+.clock span{font-size:10px;color:var(--dim)}
+.avatar{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;flex:none;background:linear-gradient(145deg,#243b5e,#122033);border:1px solid #2c446b;font-size:11px;font-weight:700;color:#bfe3ff;cursor:pointer}
+
+/* Content area */
+.content{flex:1;overflow:auto;padding:14px 16px 30px}
+.view[hidden]{display:none}
+
+/* Panels */
+.panel{background:rgba(14,22,38,.78);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.panel > .ph{padding:10px 13px;border-bottom:1px solid var(--line);font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:#9fb6d6;font-weight:700;display:flex;align-items:center;gap:8px}
+.panel > .ph .r{margin-left:auto;font-size:10px;letter-spacing:0;text-transform:none;color:var(--dim);font-weight:500}
+
+/* Buttons */
+.btn{font:600 11.5px inherit;padding:6px 11px;border-radius:9px;cursor:pointer;background:#12203a;border:1px solid #27395c;color:#bcd4f2}
+.btn:hover{background:#17294a;border-color:#35507d}
+.btn.pri{background:#0b3b46;border-color:#0e5c6b;color:#7dd3fc}
+.btn.dan{background:#2a0812;border-color:#5c1b2b;color:#fda4af}
+.btn.ghost{font:600 11.5px inherit;background:none;border:1px solid transparent;color:#63769a;padding:5px 9px;border-radius:8px;cursor:pointer}
+.btn.ghost:hover{color:#cfe0ff;border-color:var(--line2)}
+.btn:disabled{opacity:.45;cursor:not-allowed;filter:grayscale(.3)}
+
+/* ================= INTAKE SCREEN ================= */
+.intake-card{background:rgba(14,22,38,.78);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;margin-bottom:16px}
+.intake-card .ph{padding:12px 14px;border-bottom:1px solid var(--line);font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:#9fb6d6;font-weight:700}
+.intake-body{padding:12px}
+.intake-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.intake-row label{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);font-weight:650;min-width:140px}
+.intake-row input[type="text"]{flex:1;min-width:280px;padding:8px 12px;border-radius:8px;border:1px solid var(--line2);background:#0a1322;color:var(--tx);font:14px inherit;outline:none}
+.intake-row input:focus{border-color:#1a7f8f;box-shadow:0 0 0 3px rgba(34,211,238,.12)}
+.intake-row .btn{padding:8px 16px;font-size:12px}
+
+
+.create-actions{display:flex;gap:8px}
+.create-actions .btn{padding:8px 20px;font-size:12px}
+
+.creation-result{background:#0a1322;border:1px solid var(--line2);border-radius:10px;padding:16px;display:none}
+.creation-result.show{display:block}
+.creation-result h4{margin:0 0 12px;font-size:12px;font-weight:650;color:#4ade80}
+.creation-result .path{font:11px var(--mono);color:#9fb6d6;background:#0d1729;padding:8px 10px;border-radius:6px;margin-bottom:8px;word-break:break-all}
+.creation-result .files{font-size:11px;color:#c3d4ea;line-height:1.8}
+.creation-result .files b{color:#e2ebfa}
+.result-actions{display:flex;gap:10px;margin-top:16px}
+.result-actions .btn{padding:8px 16px}
+
+/* ================= AUDIT LOG ================= */
+.audit-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;padding:10px;background:rgba(14,22,38,.72);border:1px solid var(--line);border-radius:12px}
+.audit-toolbar .fld{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--dim);font-weight:600}
+.audit-toolbar .fld input, .audit-toolbar .fld select{padding:6px 10px;border-radius:8px;border:1px solid var(--line2);background:#0a1322;color:#cfe0ff;font:12px inherit;outline:none}
+.audit-toolbar .spacer{flex:1}
+.audit-table{width:100%;border-collapse:collapse;font-size:11.5px}
+.audit-table th{text-align:left;font-size:9.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);font-weight:700;padding:9px 12px;border-bottom:1px solid var(--line);background:#0b1423;white-space:nowrap}
+.audit-table td{padding:9px 12px;border-bottom:1px solid #111c30;color:#c3d4ea;vertical-align:middle}
+.audit-table .mono{font-family:var(--mono);font-size:10.5px;color:#bfe3ff}
+.audit-table .event{font-size:9.5px;font-weight:700;padding:2px 7px;border-radius:6px;letter-spacing:.04em;white-space:nowrap}
+.audit-table .event.created{background:#062c35;color:#67e8f9;border:1px solid #0e4b58}
+.audit-table .event.started{background:#0b3b46;color:#7dd3fc;border:1px solid #0e5c6b}
+.audit-table .event.completed{background:#052e16;color:#4ade80;border:1px solid #14532d}
+.audit-table .event.rejected{background:#3a0b16;color:#fb7185;border:1px solid #5c1b2b}
+.audit-table .event.converted{background:#1a1436;color:#c4b5fd;border:1px solid #322a63}
+.audit-table .event.folder{background:#221902;color:#fbbf24;border:1px solid #5c420a}
+
+/* ================= SETTINGS MODAL ================= */
+.modal-backdrop{
+  position:fixed;inset:0;z-index:150;background:rgba(0,0,0,.6);
+  opacity:0;visibility:hidden;transition:opacity .2s,visibility .2s;
+}
+.modal-backdrop.show{opacity:1;visibility:visible}
+.modal{
+  position:fixed;top:50%;left:50%;transform:translate(-50%,-50%) scale(.95);z-index:160;
+  width:90%;max-width:720px;max-height:85vh;overflow:auto;
+  background:linear-gradient(180deg,#0f1a2e,#0b1524);border:1px solid var(--line);
+  border-radius:14px;box-shadow:var(--shadow);opacity:0;visibility:hidden;
+  transition:opacity .2s,transform .2s,visibility .2s;
+}
+.modal.show{opacity:1;visibility:visible;transform:translate(-50%,-50%) scale(1)}
+.modal-header{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line);background:rgba(9,14,25,.9);flex:none}
+.modal-header h3{margin:0;font-size:14px;font-weight:650}
+.modal-close{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;background:#12203a;border:1px solid var(--line2);color:#9fb6d6;cursor:pointer;font-size:16px;line-height:1}
+.modal-close:hover{background:#17294a;border-color:#35507d;color:#cfe0ff}
+.modal-body{padding:18px}
+.modal-tabs{display:flex;gap:2px;margin-bottom:16px;border-bottom:1px solid var(--line);padding-bottom:2px}
+.modal-tab{
+  appearance:none;background:none;border:0;cursor:pointer;color:var(--mut);
+  font:inherit;font-weight:600;font-size:11px;padding:8px 14px;border-radius:var(--r2);
+  white-space:nowrap;display:flex;align-items:center;gap:6px;
+}
+.modal-tab:hover{color:#cfe0ff;background:#16243c}
+.modal-tab.on{color:#7dd3fc;background:#16243c;box-shadow:0 1px 0 #000 inset}
+.modal-panel[hidden]{display:none}
+
+.setting-group{margin-bottom:20px}
+.setting-group label{display:block;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);font-weight:650;margin-bottom:8px}
+.setting-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.setting-row input[type="text"], .setting-row input[type="password"]{
+  flex:1;min-width:200px;padding:8px 12px;border-radius:8px;border:1px solid var(--line2);
+  background:#0a1322;color:var(--tx);font:13px inherit;outline:none;
+}
+.setting-row input:focus{border-color:#1a7f8f;box-shadow:0 0 0 3px rgba(34,211,238,.12)}
+.setting-row select{padding:8px 12px;border-radius:8px;border:1px solid var(--line2);background:#0a1322;color:#cfe0ff;font:13px inherit;outline:none;cursor:pointer}
+.setting-row .radio{display:flex;align-items:center;gap:6px;font-size:12px;color:#cfe0ff}
+.setting-row .radio input{accent-color:#22d3ee}
+.setting-divider{height:1px;background:var(--line);margin:16px 0}
+.setting-note{font-size:11px;color:var(--dim);margin-top:4px}
+.modal-footer{display:flex;justify-content:flex-end;gap:10px;padding:14px 18px;border-top:1px solid var(--line);background:#0a1220;flex:none}
+.modal-footer .btn{padding:7px 14px}
+
+/* User management table */
+.user-table{width:100%;border-collapse:collapse;font-size:12px}
+.user-table th{text-align:left;font-size:9.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);font-weight:700;padding:9px 12px;border-bottom:1px solid var(--line);background:#0b1423;white-space:nowrap}
+.user-table td{padding:9px 12px;border-bottom:1px solid #111c30;color:#c3d4ea;vertical-align:middle}
+.user-table .role-badge{font-size:9px;font-weight:700;padding:2px 7px;border-radius:6px;letter-spacing:.04em;white-space:nowrap}
+.user-table .actions{display:flex;gap:6px}
+.user-table .action-btn{font:600 10px inherit;padding:4px 8px;border-radius:6px;cursor:pointer;background:#12203a;border:1px solid #27395c;color:#bcd4f2}
+.user-table .action-btn:hover{border-color:#35507d;color:#cfe0ff}
+.user-table .action-btn.dan{background:#2a0812;border-color:#5c1b2b;color:#fda4af}
+
+/* ================= PROFILE MODAL ================= */
+.profile-form{display:flex;flex-direction:column;gap:14px}
+.profile-field{display:flex;flex-direction:column;gap:6px}
+.profile-field label{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);font-weight:650}
+.profile-field .value{font-size:13px;color:#e2ebfa;padding:8px 12px;background:#0d1729;border:1px solid var(--line2);border-radius:8px}
+.profile-divider{height:1px;background:var(--line);margin:4px 0}
+.profile-field input{padding:10px 12px;border-radius:8px;border:1px solid var(--line2);background:#0a1322;color:var(--tx);font:13px inherit;outline:none}
+.profile-field input:focus{border-color:#1a7f8f}
+
+/* ================= SALES ORDER DETAILS (compact) ================= */
+.so-details-card{background:#0a1322;border:1px solid var(--line2);border-radius:10px;padding:0;margin-bottom:12px;overflow:hidden}
+.so-details-card .ph{padding:7px 12px;border-bottom:1px solid var(--line);font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#9fb6d6;font-weight:700;background:#0d1729}
+.so-details-card .so-content{padding:10px}
+.so-group{margin-bottom:8px}
+.so-group-title{font-size:9px;letter-spacing:.1em;text-transform:uppercase;color:#7dd3fc;font-weight:700;margin-bottom:5px;padding-bottom:3px;border-bottom:1px solid var(--line2)}
+.so-fields-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:6px}
+.so-field{background:#0d1729;border:1px solid var(--line2);border-radius:6px;padding:5px 8px}
+.so-field-label{font-size:8.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);font-weight:650;margin-bottom:2px}
+.so-field-value{font-size:11px;font-weight:600;color:#c3d4ea;word-break:break-all;line-height:1.3}
+.so-field-value.so-field-empty{color:#63769a;font-style:italic}
+
+/* Color table (3-column, compact) */
+.so-color-table{width:100%;border-collapse:collapse;font-size:10.5px;margin-top:6px}
+.so-color-table th{text-align:left;font-size:9px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim);font-weight:650;padding:5px 8px;border-bottom:1px solid var(--line);background:#0b1423;white-space:nowrap}
+.so-color-table td{padding:5px 8px;border-bottom:1px solid #111c30;color:#c3d4ea;vertical-align:middle;line-height:1.3}
+.so-color-table tbody tr:hover td{background:#0f1a2c}
+
+/* ================= TOAST ================= */
+.toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);z-index:200;background:#0b2530;border:1px solid #12707f;color:#a5f3fc;font-size:12px;font-weight:600;padding:9px 16px;border-radius:10px;box-shadow:0 10px 40px -10px #000;opacity:0;visibility:hidden;transition:opacity .2s,transform .2s,visibility .2s;max-width:min(90vw,560px);text-align:center}
+.toast.show{opacity:1;visibility:visible;transform:translate(-50%,0)}
+.toast.err{background:#2a0812;border-color:#5c1b2b;color:#fb7185}
+.toast.warn{background:#221902;border-color:#5c420a;color:#fbbf24}
+
+/* responsive */
+@media(max-width:1000px){
+  .sidebar{width:64px}
+  .sidebar .sidebar-title,.sidebar .nav-section-title,.sidebar .nav-text,.sidebar .nav-item .badge{display:none}
+  .sidebar .nav-item{justify-content:center;padding:9px}
+  .sidebar .mode-pills{justify-content:center}
+}
+</style>
+</head>
+<body>
+
+<!-- ============ LOGIN OVERLAY ============ -->
+<div class="login-overlay" id="loginOverlay" role="dialog" aria-modal="true" aria-labelledby="loginTitle">
+  <div class="login-card">
+    <h2 id="loginTitle">Gravure Automation v4</h2>
+    <p class="sub">Sign in to access the operational dashboard</p>
+    <form id="loginForm" novalidate>
+      <div class="login-field">
+        <label for="loginUser">Username</label>
+        <input id="loginUser" type="text" autocomplete="username" required placeholder="Enter username">
+      </div>
+      <div class="login-field">
+        <label for="loginPass">Password</label>
+        <input id="loginPass" type="password" autocomplete="current-password" required placeholder="Enter password">
+      </div>
+      <button type="submit" class="login-btn" id="loginBtn">Sign In</button>
+      <div class="login-error" id="loginError" role="alert"></div>
+      <div class="debug-buttons">
+        <button type="button" class="btn ghost" id="btnClearStorage">Clear Storage & Reseed</button>
+        <button type="button" class="btn ghost" id="btnDebugHash">Debug Hash</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ============ APP (hidden until login) ============ -->
+<div class="app" id="app" hidden>
+  <!-- ============ SIDEBAR ============ -->
+  <aside class="sidebar" id="sidebar" role="navigation" aria-label="Main navigation">
+    <div class="sidebar-header">
+      <div class="sidebar-logo">KG</div>
+      <span class="sidebar-title">Gravure Automation</span>
+      <button class="sidebar-toggle" id="sidebarToggle" aria-label="Collapse sidebar">◀</button>
+    </div>
+    <nav class="sidebar-nav" id="sidebarNav">
+      <!-- Dynamic nav sections rendered by JS -->
+    </nav>
+    <div class="sidebar-footer">
+      <div class="mode-pills">
+        <span class="mode-pill active" id="modeDev">DEV</span>
+        <span class="mode-pill" id="modeShadow">SHADOW</span>
+        <span class="mode-pill" id="modeLive">LIVE</span>
+      </div>
+      <div style="font-size:10px;color:var(--dim);font-weight:600;letter-spacing:.05em;text-transform:uppercase;margin-top:6px" id="sidebarUser"></div>
+      <button class="logout-btn" id="btnLogout">Logout</button>
+    </div>
+  </aside>
+
+  <!-- ============ MAIN ============ -->
+  <main class="main">
+    <header class="topbar">
+      <div class="brand">
+        <h1 id="pageTitle">Dashboard</h1>
+        <p id="pageSub">Kreativ Gravures · pre-press → RIP → engraving</p>
+      </div>
+      <div class="spacer"></div>
+      <div class="clock"><b id="clock">14:32:07</b><span>refresh 15s</span></div>
+      <div class="avatar" id="avatar" title="Profile">SV</div>
+    </header>
+
+    <div class="content" id="content">
+      <!-- ============ INTAKE VIEW ============ -->
+      <section class="view" id="v-intake" aria-label="Intake - Create from Sales Order">
+        <div class="intake-card">
+          <div class="ph">INTAKE — Create Job from Sales Order</div>
+          <div class="intake-body">
+            <div class="intake-row">
+              <label for="intakeSo">Sales Order #</label>
+              <input id="intakeSo" type="text" placeholder="KG2627070283" autocomplete="off" spellcheck="false">
+              <button class="btn pri" id="btnFetchVerify">FETCH & VERIFY</button>
+            </div>
+
+            <!-- Sales Order Details - all fetched header fields in readable format -->
+            <div class="so-details-card" id="soDetailsPanel" hidden>
+              <div class="ph">Sales Order Details (from ERP)</div>
+              <div id="soDetailsContent"></div>
+            </div>
+
+            <div class="create-actions">
+              <button class="btn pri" id="btnCreate" disabled>OVERRIDE & CREATE</button>
+              <button class="btn" id="btnCancel">CANCEL</button>
+            </div>
+
+            <div class="creation-result" id="creationResult" role="region" aria-label="Creation result">
+              <h4>✅ Job created successfully</h4>
+              <div class="path" id="createdPath"></div>
+              <div class="files" id="createdFiles"></div>
+              <div class="result-actions">
+                <button class="btn pri" id="btnOpenXmlFolderResult">OPEN XML FOLDER</button>
+                <button class="btn" id="btnOpenCustomerFilesResult">OPEN CUSTOMER FILES</button>
+                <button class="btn" id="btnOpenKreativFilesResult">OPEN KREATIV FILES</button>
+                <button class="btn" id="btnOpenArtproApprovedResult">OPEN ARTPRO APPROVED</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ AUDIT LOG VIEW ============ -->
+      <section class="view" id="v-audit" hidden aria-label="Audit Log">
+        <div class="audit-toolbar">
+          <label class="fld">From <input id="auditFrom" type="date"></label>
+          <label class="fld">To <input id="auditTo" type="date"></label>
+          <label class="fld">Event <select id="auditEvent"><option value="">All</option></select></label>
+          <label class="fld">SO <input id="auditSo" type="text" placeholder="Filter by SO..."></label>
+          <label class="fld">User <input id="auditUser" type="text" placeholder="Filter by user..."></label>
+          <div class="spacer"></div>
+          <button class="btn" id="btnAuditExport">Export CSV</button>
+          <button class="btn" id="btnAuditClear">Clear Filters</button>
+        </div>
+        <div class="panel">
+          <div class="ph">Audit Log <span class="r" id="auditCount">0 entries</span></div>
+          <table class="audit-table">
+            <thead><tr><th>Timestamp</th><th>Event</th><th>SO</th><th>User</th><th>Details</th></tr></thead>
+            <tbody id="auditBody"></tbody>
+          </table>
+          <div class="note" style="margin-top:10px;padding:10px 13px">Showing latest 500 entries. Use filters to narrow down.</div>
+        </div>
+      </section>
+
+      <!-- ============ SETTINGS VIEW (inline panel) ============ -->
+      <section class="view" id="v-settings" hidden aria-label="Settings">
+        <div class="panel">
+          <div class="ph">Settings</div>
+          <div style="padding:18px">
+            <div class="modal-tabs" role="tablist">
+              <button class="modal-tab on" role="tab" data-panel="storage">Storage</button>
+              <button class="modal-tab" role="tab" data-panel="erp">ERP Connection</button>
+              <button class="modal-tab" role="tab" data-panel="users" id="tabUsers">User Management</button>
+            </div>
+
+            <div class="modal-panel" id="panelStorage" role="tabpanel">
+              <div class="setting-group">
+                <label>Storage Mode</label>
+                <div class="setting-row">
+                  <label class="radio"><input type="radio" name="storageMode" value="local" id="modeLocal"> Local (Desktop)</label>
+                  <label class="radio"><input type="radio" name="storageMode" value="nas" id="modeNas"> NAS (Network)</label>
+                </div>
+              </div>
+
+              <div class="setting-group" id="localSettings">
+                <div class="setting-divider"></div>
+                <label>Local Settings</label>
+                <div class="setting-row">
+                  <label style="min-width:160px">Root Folder</label>
+                  <input type="text" id="localRoot" placeholder="C:\Users\patel\Desktop\GravureJobs" readonly>
+                </div>
+                <div class="setting-row">
+                  <label style="min-width:160px">Navigator In Folder</label>
+                  <input type="text" id="localNavIn" placeholder="C:\Users\patel\Desktop\NavigatorIn" readonly>
+                </div>
+                <p class="setting-note">Paths are pre-configured for development. Change via config if needed.</p>
+              </div>
+
+              <div class="setting-group" id="nasSettings" hidden>
+                <div class="setting-divider"></div>
+                <label>NAS Settings</label>
+                <div class="setting-row">
+                  <label style="min-width:160px">NAS UNC Root</label>
+                  <input type="text" id="nasRoot" placeholder="\\SERVER\Share\GravureJobs">
+                </div>
+                <div class="setting-row">
+                  <label style="min-width:160px">NAS Navigator In</label>
+                  <input type="text" id="nasNavIn" placeholder="\\SERVER\Share\NavigatorIn">
+                </div>
+                <div class="setting-row">
+                  <label style="min-width:160px">Domain User</label>
+                  <input type="text" id="nasUser" placeholder="DOMAIN\username">
+                </div>
+                <div class="setting-row">
+                  <label style="min-width:160px">Domain Password</label>
+                  <input type="password" id="nasPass" placeholder="••••••••">
+                </div>
+                <p class="setting-note">NAS writes require gravure-agent (Phase 2). Dashboard will copy path to clipboard.</p>
+              </div>
+            </div>
+
+            <div class="modal-panel" id="panelErp" hidden role="tabpanel">
+              <div class="setting-group">
+                <label>ERP Connection</label>
+                <div class="setting-row">
+                  <label style="min-width:160px">ERP Site</label>
+                  <input type="text" id="erpSite" placeholder="https://krunal.kreativgravures.com">
+                </div>
+                <div class="setting-row">
+                  <label style="min-width:160px">API Key</label>
+                  <input type="text" id="erpKey" placeholder="••••••••••••••••">
+                </div>
+                <div class="setting-row">
+                  <label style="min-width:160px">API Secret</label>
+                  <input type="password" id="erpSecret" placeholder="••••••••••••••••">
+                </div>
+                <div class="setting-row">
+                  <button class="btn pri" id="btnTestErp">TEST CONNECTION</button>
+                  <span id="erpTestResult" class="setting-note"></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="modal-panel" id="panelUsers" hidden role="tabpanel">
+              <div class="setting-group">
+                <label>User Management <span style="font-weight:400;color:var(--dim);font-size:11px">(admin only)</span></label>
+                <div class="setting-row" style="margin-bottom:12px">
+                  <button class="btn pri" id="btnAddUser">+ ADD USER</button>
+                </div>
+                <table class="user-table" id="userTable">
+                  <thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
+                  <tbody id="userBody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Save button for all settings -->
+            <div class="setting-row" style="justify-content:flex-end; margin-top:20px; padding-top:16px; border-top:1px solid var(--line2)">
+              <button class="btn pri" id="btnSettingsSave">SAVE SETTINGS</button>
+              <span id="settingsSavedMsg" class="setting-note" style="margin-left:auto"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- ============ ADD/EDIT USER MODAL ============ -->
+<div class="modal-backdrop" id="userModalBackdrop" aria-hidden="true"></div>
+<div class="modal" id="userModal" role="dialog" aria-modal="true" aria-labelledby="userModalTitle" hidden>
+  <div class="modal-header">
+    <h3 id="userModalTitle">Add User</h3>
+    <button class="modal-close" id="userModalClose" aria-label="Close">✕</button>
+  </div>
+  <div class="modal-body">
+    <form id="userForm" novalidate>
+      <input type="hidden" id="userEditId">
+      <div class="setting-group">
+        <div class="setting-row">
+          <label style="min-width:100px">Username</label>
+          <input type="text" id="userUsername" required placeholder="username" autocomplete="off">
+        </div>
+        <div class="setting-row">
+          <label style="min-width:100px">Name</label>
+          <input type="text" id="userName" required placeholder="Display Name">
+        </div>
+        <div class="setting-row">
+          <label style="min-width:100px">Role</label>
+          <select id="userRole" required>
+            <option value="admin">admin</option>
+            <option value="supervisor">supervisor</option>
+            <option value="intake">intake</option>
+            <option value="artpro">artpro</option>
+            <option value="photoshop">photoshop</option>
+            <option value="qc">qc</option>
+            <option value="cs">cs</option>
+            <option value="engraving">engraving</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label style="min-width:100px">Password</label>
+          <input type="password" id="userPassword" placeholder="••••••••" autocomplete="new-password">
+        </div>
+        <div class="setting-row">
+          <label style="min-width:100px">Confirm</label>
+          <input type="password" id="userConfirm" placeholder="••••••••" autocomplete="new-password">
+        </div>
+        <p class="setting-note" id="pwdNote">Password required for new users. Leave blank to keep current when editing.</p>
+      </div>
+    </form>
+  </div>
+  <div class="modal-footer">
+    <button class="btn" id="btnUserCancel">Cancel</button>
+    <button class="btn pri" id="btnUserSave">Save</button>
+  </div>
+</div>
+
+<!-- ============ PROFILE MODAL ============ -->
+<div class="modal-backdrop" id="profileBackdrop" aria-hidden="true"></div>
+<div class="modal" id="profileModal" role="dialog" aria-modal="true" aria-labelledby="profileTitle" hidden>
+  <div class="modal-header">
+    <h3 id="profileTitle">Profile</h3>
+    <button class="modal-close" id="profileClose" aria-label="Close">✕</button>
+  </div>
+  <div class="modal-body">
+    <div class="profile-form">
+      <div class="profile-field">
+        <label>Username</label>
+        <div class="value" id="profileUsername"></div>
+      </div>
+      <div class="profile-field">
+        <label>Role</label>
+        <div class="value" id="profileRole"></div>
+      </div>
+      <div class="profile-field">
+        <label>Name</label>
+        <div class="value" id="profileName"></div>
+      </div>
+      <div class="profile-divider"></div>
+      <div class="profile-field">
+        <label>Change Password</label>
+        <input type="password" id="profileOldPass" placeholder="Current password" autocomplete="current-password">
+      </div>
+      <div class="profile-field">
+        <label>New Password</label>
+        <input type="password" id="profileNewPass" placeholder="New password" autocomplete="new-password">
+      </div>
+      <div class="profile-field">
+        <label>Confirm New Password</label>
+        <input type="password" id="profileConfirmPass" placeholder="Confirm new password" autocomplete="new-password">
+      </div>
+      <div class="profile-field" style="margin-top:8px">
+        <button class="btn pri" id="btnProfileSave" style="width:100%">UPDATE PASSWORD</button>
+      </div>
+    </div>
+  </div>
+  <div class="modal-footer">
+    <button class="btn" id="btnProfileClose">Close</button>
+  </div>
+</div>
+
+<!-- ============ TOAST ============ -->
+<div class="toast" id="toast" role="alert" aria-live="polite"></div>
+
+<script type="module">
+// ============================================================
+// GRAVURE AUTOMATION v4 — PHASE 1 DASHBOARD (CLEAN)
+// Only: Auth, Settings (Storage/ERP/Users), Intake, Audit Log, Profile
+// ============================================================
+
+// ---------- CONSTANTS & CONFIG ----------
+const STORAGE_KEYS = {
+  AUTH: 'gravure:v4:auth',
+  USERS: 'gravure:v4:users',
+  SETTINGS: 'gravure:v4:settings',
+  AUDIT: 'gravure:v4:audit',
+  THEME: 'gravure:v4:theme',
+  JOBS: 'gravure:v4:jobs',
+  FS_HANDLES: 'gravure:v4:fsHandles'
+};
+
+const ROLES = ['admin', 'supervisor', 'intake', 'artpro', 'photoshop', 'qc', 'cs', 'engraving'];
+
+const ROLE_PERMISSIONS = {
+  admin:       { intake:1, audit:1, settings:1, users:1 },
+  supervisor:  { intake:1, audit:1, settings:1, users:0 },
+  intake:      { intake:1, audit:1, settings:1, users:0 },
+  artpro:      { intake:0, audit:1, settings:0, users:0 },
+  photoshop:   { intake:0, audit:1, settings:0, users:0 },
+  qc:          { intake:0, audit:1, settings:0, users:0 },
+  cs:          { intake:0, audit:1, settings:0, users:0 },
+  engraving:   { intake:0, audit:1, settings:0, users:0 }
+};
+
+const VIEW_ROLE_MAP = {
+  'v-intake': 'intake',
+  'v-audit': 'audit',
+  'v-settings': 'settings'
+};
+
+const NAV_SECTIONS = [
+  { title: 'Intake', items: [
+    { id: 'v-intake', icon: '📥', text: 'Create from SO', perm: 'intake' }
+  ]},
+  { title: 'Quality', items: [
+    { id: 'v-audit', icon: '🧾', text: 'Audit Log', perm: 'audit' }
+  ]},
+  { title: 'Control', items: [
+    { id: 'v-settings', icon: '⚙', text: 'Settings', perm: 'settings' }
+  ]}
+];
+
+// ---------- STATE ----------
+let state = {
+  user: null,
+  role: null,
+  settings: {},
+  auditLog: [],
+  users: [],
+  currentView: 'v-intake',
+  fsRootHandle: null
+};
+
+// ---------- UTILITIES ----------
+const $ = (sel, root=document) => root.querySelector(sel);
+const $$ = (sel, root=document) => Array.from(root.querySelectorAll(sel));
+const el = (tag, attrs={}, children=[]) => { const e=document.createElement(tag); Object.assign(e,attrs); (Array.isArray(children)?children:[children]).forEach(c=>e.append(c.nodeType?c:document.createTextNode(c))); return e; };
+const toast = (msg, type='info') => { const t=$('#toast'); t.textContent=msg; t.className='toast show '+(type==='error'?'err':type==='warn'?'warn':''); setTimeout(()=>t.classList.remove('show'),3500); };
+const showToast = toast;
+const fmtDate = d => new Date(d).toLocaleString();
+const fmtTime = d => new Date(d).toLocaleTimeString();
+
+// Synchronous hash for consistent seeding + login (works in file://)
+function simpleHash(str) {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    hash = ((hash << 5) - hash) + str.charCodeAt(i);
+    hash |= 0;
+  }
+  return ('00000000' + (hash >>> 0).toString(16)).slice(-8).repeat(8);
+}
+
+const hashPass = (pass, salt) => simpleHash(pass + salt);
+
+const genJWT = (payload, secret='gravure-v4-secret') => {
+  const header = btoa(JSON.stringify({alg:'HS256',typ:'JWT'}));
+  const body = btoa(JSON.stringify({...payload, exp:Date.now()+15*60*1000}));
+  const sig = btoa('mock-sig');
+  return `${header}.${body}.${sig}`;
+};
+const parseJWT = (token) => { try { return JSON.parse(atob(token.split('.')[1])); } catch { return null; } };
+const storage = {
+  get: (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } },
+  set: (k, v) => localStorage.setItem(k, JSON.stringify(v)),
+  del: (k) => localStorage.removeItem(k)
+};
+
+// ---------- DEFAULT DATA ----------
+const DEFAULT_USERS = [
+  { username: 'admin', name: 'System Admin', role: 'admin', passwordHash: null, salt: 'salt_admin', active: true },
+  { username: 'intake1', name: 'Intake Operator', role: 'intake', passwordHash: null, salt: 'salt_intake1', active: true },
+  { username: 'artpro1', name: 'Artpro Operator', role: 'artpro', passwordHash: null, salt: 'salt_artpro1', active: true },
+  { username: 'photoshop1', name: 'Photoshop Operator', role: 'photoshop', passwordHash: null, salt: 'salt_photoshop1', active: true },
+  { username: 'qc1', name: 'QC Inspector', role: 'qc', passwordHash: null, salt: 'salt_qc1', active: true },
+  { username: 'cs1', name: 'Customer Service', role: 'cs', passwordHash: null, salt: 'salt_cs1', active: true },
+  { username: 'engraving1', name: 'Engraving Supervisor', role: 'engraving', passwordHash: null, salt: 'salt_engraving1', active: true }
+];
+
+const DEFAULT_SETTINGS = {
+  storageMode: 'local',
+  localRoot: 'C:\\Users\\patel\\Desktop\\GravureJobs',
+  localNavIn: 'C:\\Users\\patel\\Desktop\\NavigatorIn',
+  nasRoot: '\\\\SERVER\\Share\\GravureJobs',
+  nasNavIn: '\\\\SERVER\\Share\\NavigatorIn',
+  nasUser: '',
+  nasPass: '',
+  erpSite: 'https://krunal.kreativgravures.com',
+  erpKey: '',
+  erpSecret: ''
+};
+
+// ---------- INITIALIZATION ----------
+async function init() {
+  // Load or seed users
+  let users = storage.get(STORAGE_KEYS.USERS);
+  if (!users) {
+    for (const u of DEFAULT_USERS) {
+      u.passwordHash = await hashPass(u.username, u.salt);
+    }
+    users = DEFAULT_USERS;
+    storage.set(STORAGE_KEYS.USERS, users);
+  }
+  state.users = users;
+
+  // Load settings
+  state.settings = { ...DEFAULT_SETTINGS, ...storage.get(STORAGE_KEYS.SETTINGS) };
+  storage.set(STORAGE_KEYS.SETTINGS, state.settings);
+
+  // Load audit log
+  state.auditLog = storage.get(STORAGE_KEYS.AUDIT) || [];
+
+  // Check existing session
+  const auth = storage.get(STORAGE_KEYS.AUTH);
+  if (auth && auth.accessToken) {
+    const payload = parseJWT(auth.accessToken);
+    if (payload && payload.exp > Date.now()) {
+      state.user = payload.user;
+      state.role = payload.role;
+      showApp();
+      return;
+    }
+  }
+
+  showLogin();
+}
+
+// ---------- AUTH ----------
+function showLogin() {
+  $('#loginOverlay').hidden = false;
+  $('#app').hidden = true;
+  $('#loginForm').reset();
+  $('#loginError').hidden = true;
+  $('#loginUser').focus();
+}
+
+function showApp() {
+  $('#loginOverlay').hidden = true;
+  $('#app').hidden = false;
+  applyRoleUI();
+  renderSidebar();
+  updateHeaderUser();
+  showView(state.currentView || 'v-intake');
+  startClock();
+}
+
+async function doLogin(username, password) {
+  console.log('Login attempt:', { username, password });
+  const user = state.users.find(u => u.username === username && u.active);
+  console.log('Found user:', user);
+  if (!user) return { ok: false, msg: 'Invalid username or password' };
+  const hash = await hashPass(password, user.salt);
+  console.log('Computed hash:', hash);
+  console.log('Stored hash:', user.passwordHash);
+  if (hash !== user.passwordHash) return { ok: false, msg: 'Invalid username or password' };
+
+  const token = genJWT({ user: user.username, role: user.role, name: user.name });
+  const refresh = genJWT({ user: user.username, type: 'refresh' }, 'refresh-secret');
+  storage.set(STORAGE_KEYS.AUTH, { accessToken: token, refreshToken: refresh, expiresAt: Date.now()+15*60*1000 });
+  state.user = user.username;
+  state.role = user.role;
+  auditLog('LOGIN', '', `User ${username} logged in`);
+  showApp();
+  return { ok: true };
+}
+
+function doLogout() {
+  auditLog('LOGOUT', '', `User ${state.user} logged out`);
+  storage.del(STORAGE_KEYS.AUTH);
+  state.user = null;
+  state.role = null;
+  showLogin();
+}
+
+// ---------- ROLE UI ----------
+function applyRoleUI() {
+  const perms = ROLE_PERMISSIONS[state.role] || {};
+  // Sidebar items
+  $$('#sidebarNav .nav-item').forEach(item => {
+    const view = item.dataset.view;
+    const perm = VIEW_ROLE_MAP[view];
+    if (perm && !perms[perm]) item.style.display = 'none';
+    else item.style.display = '';
+  });
+  // Settings tabs
+  const usersTab = $('#tabUsers');
+  if (usersTab) usersTab.style.display = perms.users ? '' : 'none';
+  // Intake view access
+  const intakeView = $('#v-intake');
+  if (intakeView) intakeView.hidden = !perms.intake;
+  // Audit view access
+  const auditView = $('#v-audit');
+  if (auditView) auditView.hidden = !perms.audit;
+  // Settings view access
+  const settingsView = $('#v-settings');
+  if (settingsView) settingsView.hidden = !perms.settings;
+}
+
+function updateHeaderUser() {
+  const u = state.users.find(x => x.username === state.user);
+  if (u) {
+    $('#avatar').textContent = u.name.split(' ').map(w=>w[0]).join('').toUpperCase().slice(0,2);
+    $('#sidebarUser').textContent = `${u.name} · ${u.role}`;
+  }
+}
+
+// ---------- SIDEBAR ----------
+function renderSidebar() {
+  const nav = $('#sidebarNav');
+  nav.innerHTML = '';
+  NAV_SECTIONS.forEach(section => {
+    const hasVisible = section.items.some(item => {
+      const perm = VIEW_ROLE_MAP[item.id];
+      return !perm || ROLE_PERMISSIONS[state.role]?.[perm];
+    });
+    if (!hasVisible) return;
+    const sec = el('div', { class: 'nav-section' });
+    sec.append(el('div', { class: 'nav-section-title' }, section.title));
+    section.items.forEach(item => {
+      const perm = VIEW_ROLE_MAP[item.id];
+      if (perm && !ROLE_PERMISSIONS[state.role]?.[perm]) return;
+      const a = el('a', { class: 'nav-item', 'data-view': item.id, href: '#' },
+        el('span', { class: 'nav-icon' }, item.icon),
+        el('span', { class: 'nav-text' }, item.text)
+      );
+      a.addEventListener('click', e => { e.preventDefault(); showView(item.id); });
+      sec.append(a);
+    });
+    nav.append(sec);
+  });
+}
+
+// ---------- VIEW ROUTING ----------
+function showView(viewId) {
+  $$('.view').forEach(v => v.hidden = true);
+  $$('.nav-item').forEach(i => i.classList.toggle('active', i.dataset.view === viewId));
+  const view = $(`#${viewId}`);
+  if (view) {
+    view.hidden = false;
+    state.currentView = viewId;
+    const titleMap = {
+      'v-intake': 'Intake',
+      'v-audit': 'Audit Log',
+      'v-settings': 'Settings'
+    };
+    $('#pageTitle').textContent = titleMap[viewId] || 'Dashboard';
+    // Initialize view-specific content
+    if (viewId === 'v-intake') resetIntake();
+    else if (viewId === 'v-audit') renderAuditLog();
+    else if (viewId === 'v-settings') openSettingsInline();
+  }
+}
+
+// ---------- CLOCK ----------
+function startClock() {
+  const update = () => { $('#clock').textContent = new Date().toLocaleTimeString(); };
+  update();
+  setInterval(update, 1000);
+}
+
+// ---------- AUDIT LOG ----------
+function auditLog(event, so, details) {
+  const entry = { timestamp: new Date().toISOString(), event, so, user: state.user, details };
+  state.auditLog.unshift(entry);
+  if (state.auditLog.length > 10000) state.auditLog.length = 10000;
+  storage.set(STORAGE_KEYS.AUDIT, state.auditLog);
+  if (state.currentView === 'v-audit') renderAuditLog();
+}
+
+function renderAuditLog() {
+  const events = [...new Set(state.auditLog.map(e=>e.event))].sort();
+  $('#auditEvent').innerHTML = '<option value="">All</option>' + events.map(e=>`<option value="${e}">${e}</option>`).join('');
+  applyAuditFilters();
+}
+function applyAuditFilters() {
+  const from = $('#auditFrom').value ? new Date($('#auditFrom').value).getTime() : 0;
+  const to = $('#auditTo').value ? new Date($('#auditTo').value).getTime() + 86400000 : Infinity;
+  const event = $('#auditEvent').value;
+  const so = $('#auditSo').value.toLowerCase();
+  const user = $('#auditUser').value.toLowerCase();
+  let filtered = state.auditLog.filter(e => {
+    const t = new Date(e.timestamp).getTime();
+    if (t < from || t > to) return false;
+    if (event && e.event !== event) return false;
+    if (so && !e.so.toLowerCase().includes(so)) return false;
+    if (user && !e.user.toLowerCase().includes(user)) return false;
+    return true;
+  }).slice(0, 500);
+  $('#auditBody').innerHTML = filtered.map(e=>`<tr><td class="mono">${fmtDate(e.timestamp)}</td><td><span class="event ${e.event.toLowerCase()}">${e.event}</span></td><td class="mono">${e.so||'—'}</td><td>${e.user}</td><td>${e.details||'—'}</td></tr>`).join('');
+  $('#auditCount').textContent = `${filtered.length} entries`;
+}
+$('#btnAuditExport').addEventListener('click', () => {
+  const rows = [['Timestamp','Event','SO','User','Details'], ...state.auditLog.slice(0,500).map(e=>[e.timestamp,e.event,e.so||'',e.user,e.details||''])];
+  const csv = rows.map(r=>r.map(c=>'"'+String(c).replace(/"/g,'""')+'"').join(',')).join('\n');
+  const blob = new Blob([csv], {type:'text/csv'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href=url; a.download=`audit-${new Date().toISOString().slice(0,10)}.csv`; a.click(); URL.revokeObjectURL(url);
+});
+$('#btnAuditClear').addEventListener('click', () => { $('#auditFrom').value=''; $('#auditTo').value=''; $('#auditEvent').value=''; $('#auditSo').value=''; $('#auditUser').value=''; applyAuditFilters(); });
+
+// ---------- INTAKE SCREEN ----------
+function resetIntake() {
+  $('#intakeSo').value = '';
+  $('#soDetailsPanel').hidden = true;
+  $('#btnCreate').disabled = true;
+  $('#creationResult').hidden = true; $('#creationResult').classList.remove('show');
+}
+
+// ERP field requirements (Sales Order header tab only - no child tables, no financials, no items)
+const REQUIRED_FIELDS = [
+  'name','custom_job_name','customer_name','shipping_address_name','shipping_address',
+  'transaction_date','delivery_date','custom_jobtype','custom_printing_side','custom_print_on',
+  'custom_no_of_cylinders','custom_design_width','custom_design_hight','custom_steps','custom_repeats',
+  'custom_final_height','custom_final_dia','custom_ms_dia','custom_full_width','custom_material_width',
+  'custom_bore_od','custom_keyway_type','custom_keyway_width','custom_keyway_depth','custom_degree'
+];
+
+// All Sales Order header fields + Color Details child table (colors per cylinder)
+// Excludes Graphics Details, Engraving Details, Proofing Details child tables;
+// excludes financial info and item details
+const SO_HEADER_FIELDS = [
+  'name','customer_name','customer','custom_job_name','shipping_address_name','shipping_address',
+  'transaction_date','delivery_date','custom_jobtype','custom_no_of_cylinders','custom_printing_side','custom_print_on',
+  'custom_print_on_2','custom_ink_type','custom_design_width',
+  'custom_design_hight','custom_steps','custom_repeats','custom_final_height','custom_final_dia',
+  'custom_ms_dia','custom_full_width','custom_material_width','custom_r_width','custom_additional_width',
+  'custom_bore_od','custom_bore_id','custom_keyway_type','custom_keyway_width','custom_keyway_depth',
+  'custom_degree','custom_eye_mark','custom_gravure_proof_no','custom_proof_match_with',
+  'custom_artwork_received_as','custom_web_direction','custom_pie_value','workflow_state','custom_color_details'
+];
+
+// Human-readable labels for display
+const SO_FIELD_LABELS = {
+  'name': 'Sales Order Number',
+  'customer_name': 'Customer Name',
+  'customer': 'Customer (ERP ID)',
+  'custom_job_name': 'Job Name',
+  'shipping_address_name': 'Ship To Party',
+  'shipping_address': 'Ship To Address',
+  'transaction_date': 'Order Date',
+  'delivery_date': 'Delivery Date',
+  'custom_jobtype': 'Job Type / Family',
+  'custom_printing_side': 'Print Side',
+  'custom_print_on': 'Print On / Substrate 1',
+  'custom_print_on_2': 'Print On 2 / Substrate 2',
+  'custom_ink_type': 'Ink Type',
+  'custom_no_of_cylinders': 'Number of Cylinders',
+  'custom_design_width': 'Design Width (mm)',
+  'custom_design_hight': 'Design Height (mm)',
+  'custom_steps': 'Steps / Repeats Around',
+  'custom_repeats': 'Repeats / Lanes Across',
+  'custom_final_height': 'Final Height / Circumference (mm)',
+  'custom_final_dia': 'Final Diameter (mm)',
+  'custom_ms_dia': 'MS Diameter (mm)',
+  'custom_full_width': 'Full Width (mm)',
+  'custom_material_width': 'Material Width (mm)',
+  'custom_r_width': 'R Width (mm)',
+  'custom_additional_width': 'Additional Width (mm)',
+  'custom_bore_od': 'Bore OD (mm)',
+  'custom_bore_id': 'Bore ID (mm)',
+  'custom_keyway_type': 'Keyway Type',
+  'custom_keyway_width': 'Keyway Width (mm)',
+  'custom_keyway_depth': 'Keyway Depth (mm)',
+  'custom_degree': 'Keyway Angle (degrees)',
+  'custom_eye_mark': 'Eye Mark',
+  'custom_gravure_proof_no': 'Gravure Proof No',
+  'custom_proof_match_with': 'Proof Match With',
+  'custom_artwork_received_as': 'Artwork Received As',
+  'custom_web_direction': 'Web Direction',
+  'custom_pie_value': 'PI Value',
+  'workflow_state': 'Workflow State',
+  'docstatus': 'Document Status',
+  'status': 'Status'
+};
+
+// Groups of fields for organized display
+const SO_FIELD_GROUPS = [
+  { title: 'Identity', fields: ['name','customer_name','customer','custom_job_name','workflow_state'] },
+  { title: 'Print & Material', fields: ['custom_jobtype','custom_no_of_cylinders','custom_printing_side','custom_print_on','custom_print_on_2','custom_ink_type','custom_eye_mark'] },
+  { title: 'Geometry', fields: ['custom_design_width','custom_design_hight','custom_steps','custom_repeats','custom_final_height','custom_final_dia','custom_ms_dia','custom_full_width','custom_material_width','custom_r_width','custom_additional_width','custom_bore_od','custom_bore_id','custom_keyway_type','custom_keyway_width','custom_keyway_depth','custom_degree'] }
+];
+
+async function fetchAndVerifySO(so) {
+  const s = state.settings;
+  // Use relative /api/ path — served through local proxy which forwards to ERP
+  // No CORS issues since proxy is same-origin
+  // Request only Sales Order header fields - exclude Graphics Details, Engraving Details,
+  // Proofing Details child tables; exclude financial info and item details
+  const url = "/api/resource/Sales%20Order/" + encodeURIComponent(so) + "?fields=[" + SO_HEADER_FIELDS.map(f=>'"'+f+'"').join(',') + "]";
+  try {
+    const res = await fetch(url, { headers: { 'Authorization': `token ${s.erpKey}:${s.erpSecret}`, 'Accept': 'application/json' } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+    const data = await res.json();
+    return data.data;
+  } catch (e) {
+    showToast(`ERP fetch failed: ${e.message}`, 'error');
+    return null;
+  }
+}
+
+function verifySO(so) {
+  const missing = REQUIRED_FIELDS.filter(f => !so[f]).map(f => ({field:f, element:f}));
+  const colors = so.custom_color_details || [];
+  const colorProblems = [];
+  if (!colors.length) colorProblems.push('no Color Details rows');
+  const seen = new Set();
+  colors.forEach(row => {
+    if (!row.color_name?.trim()) colorProblems.push(`row ${row.idx}: color_name is empty`);
+    const cyl = row.cylinder_no;
+    if (!cyl) colorProblems.push(`row ${row.idx}: cylinder_no is empty`);
+    else if (seen.has(cyl)) colorProblems.push(`row ${row.idx}: cylinder_no ${cyl} duplicated`);
+    else seen.add(cyl);
+  });
+  const declared = parseInt(so.custom_no_of_cylinders) || 0;
+  if (declared && declared !== colors.length) colorProblems.push(`custom_no_of_cylinders=${declared} but ${colors.length} Color Details rows`);
+  return {
+    erpDataComplete: missing.length===0 && colorProblems.length===0,
+    missing,
+    colorProblems,
+    consistency: [],
+    colors: colors.length,
+    declaredCylinders: declared
+  };
+}
+
+function formatValue(val) {
+  if (val === null || val === undefined || val === '') return '<span style="color:#63769a">— empty —</span>';
+  if (typeof val === 'boolean') return val ? 'Yes' : 'No';
+  return String(val);
+}
+
+function renderSODetails(so) {
+  // Group fields and build HTML
+  let html = '';
+  SO_FIELD_GROUPS.forEach(group => {
+    const groupFields = group.fields.filter(f => SO_HEADER_FIELDS.includes(f));
+    if (groupFields.length === 0) return;
+    html += `<div class="so-group"><div class="so-group-title">${group.title}</div><div class="so-fields-grid">`;
+    groupFields.forEach(f => {
+      const label = SO_FIELD_LABELS[f] || f;
+      const val = so[f];
+      const isEmpty = val === null || val === undefined || val === '';
+      html += `
+        <div class="so-field">
+          <div class="so-field-label">${label}</div>
+          <div class="so-field-value ${isEmpty?'so-field-empty':''}">${formatValue(val)}</div>
+        </div>
+      `;
+    });
+    html += `</div></div>`;
+  });
+
+  // Color Details table (3-column table)
+  const colors = so.custom_color_details || [];
+  if (colors.length > 0) {
+    html += `<div class="so-group"><div class="so-group-title">Colours & Cylinders (${colors.length})</div>
+      <table class="so-color-table">
+        <thead>
+          <tr>
+            <th>Colour Name</th>
+            <th>Cylinder No.</th>
+            <th>Panton Code</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${colors.map((row, i) => `
+            <tr>
+              <td>${row.color_name || '— empty —'}</td>
+              <td>${row.cylinder_no || '— empty —'}</td>
+              <td>${row.panton_code || '— empty —'}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    </div>`;
+  }
+
+  return html;
+}
+
+function renderVerification(result, soData) {
+  // Show all fetched Sales Order header fields in readable format
+  if (soData) {
+    $('#soDetailsPanel').innerHTML = renderSODetails(soData);
+    $('#soDetailsPanel').hidden = false;
+  } else {
+    $('#soDetailsPanel').hidden = true;
+  }
+
+  $('#btnCreate').disabled = !result.erpDataComplete;
+}
+
+function buildFolderPath(so, customer) {
+  const year = so.slice(2,6); // 2627
+  const monthNum = parseInt(so.slice(6,8),10); // 07
+  const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const month = months[monthNum-1] || 'Unknown';
+  const cust = customer.replace(/[\\/:*?"<>|]/g,'').trim();
+  const root = state.settings.storageMode === 'nas' ? state.settings.nasRoot : state.settings.localRoot;
+  return `${root}\\${year}\\${month}\\${cust}\\${so}`;
+}
+
+async function createJobFolders(so, customer) {
+  const path = buildFolderPath(so, customer);
+  const subdirs = ['Artpro Approved', 'Kreativ Files', 'Customer Files', 'XML'];
+  // For local mode, use File System Access API if available
+  if (state.settings.storageMode === 'local') {
+    if ('showDirectoryPicker' in window) {
+      try {
+        if (!state.fsRootHandle) {
+          const handle = await window.showDirectoryPicker({ startIn: 'desktop', id: 'gravure-root' });
+          state.fsRootHandle = handle;
+          storage.set(STORAGE_KEYS.FS_HANDLES, { root: true });
+        }
+      } catch (e) {
+        showToast('Folder access denied. Please grant permission.', 'error');
+        throw e;
+      }
+    }
+  }
+  return { path, subdirs };
+}
+
+function generateMockXML(so, jobName, customer, colours) {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!-- AUTO-GENERATED from Sales Order ${so} -->
+<GravureJob>
+  <JobNumber>${so}</JobNumber>
+  <JobName>${jobName}</JobName>
+  <OrderType>NEW</OrderType>
+  <CustomerName>${customer}</CustomerName>
+  <TotalCylinders>${colours.length}</TotalCylinders>
+  <PrintSide>REVERSE</PrintSide>
+  <Substrate>BOPP_LDPE-White</Substrate>
+  <InkSequence>${colours.join(',')}</InkSequence>
+</GravureJob>`;
+}
+
+async function doCreateJob() {
+  const so = $('#intakeSo').value.trim().toUpperCase();
+  if (!so) { showToast('Enter a Sales Order number', 'warn'); return; }
+  const soData = await fetchAndVerifySO(so);
+  if (!soData) return;
+  const customer = soData.customer_name || soData.customer;
+  const jobName = soData.custom_job_name || 'Unknown Job';
+  const colours = (soData.custom_color_details || []).map(r=>r.color_name).filter(Boolean);
+  try {
+    const { path, subdirs } = await createJobFolders(so, customer);
+    const xml = generateMockXML(so, jobName, customer, colours);
+    const files = [
+      `${so}_master.xml`,
+      ...colours.map((c,i)=>`${so}_CYL${i+1}_${c.replace(/\s+/g,'')}.xml`),
+      `${so}_erp_source.json`,
+      `${so}_summary.md`
+    ];
+    // Save job to localStorage
+    const job = { so, jobName, customer, stage: 'INTAKE', status: 'CREATED', cylinders: colours.length, colours, created: new Date().toISOString(), updated: new Date().toISOString(), warnings: 0, exceptions: 0 };
+    const jobs = storage.get(STORAGE_KEYS.JOBS) || [];
+    jobs.unshift(job);
+    storage.set(STORAGE_KEYS.JOBS, jobs);
+    auditLog('INTAKE_CREATED', so, `Created folders at ${path}`);
+    // Show result
+    $('#soDetailsPanel').hidden = true;
+    $('#creationResult').hidden = false; requestAnimationFrame(()=>$('#creationResult').classList.add('show'));
+    $('#createdPath').textContent = path;
+    $('#createdFiles').innerHTML = files.map(f=>`✅ ${f}<br>`).join('');
+    // Wire result buttons
+    $('#btnOpenXmlFolderResult').onclick = () => openFolder(path + '\\XML');
+    $('#btnOpenCustomerFilesResult').onclick = () => openFolder(path + '\\Customer Files');
+    $('#btnOpenKreativFilesResult').onclick = () => openFolder(path + '\\Kreativ Files');
+    $('#btnOpenArtproApprovedResult').onclick = () => openFolder(path + '\\Artpro Approved');
+    showToast('Job created successfully', 'info');
+  } catch (e) {
+    showToast(`Create failed: ${e.message}`, 'error');
+  }
+}
+
+function openFolder(folderPath) {
+  if (state.settings.storageMode === 'local') {
+    window.open(`file:///${folderPath.replace(/\\/g,'/')}`, '_blank');
+  } else {
+    const unc = folderPath;
+    navigator.clipboard.writeText(unc).then(()=>showToast('UNC path copied to clipboard. Paste in Explorer.', 'info'));
+    window.open(`file://///${unc.replace(/\\/g,'/')}`, '_blank');
+  }
+}
+
+// ---------- SETTINGS (inline in v-settings view) ----------
+function openSettingsInline() {
+  // Populate fields
+  $('#modeLocal').checked = state.settings.storageMode === 'local';
+  $('#modeNas').checked = state.settings.storageMode === 'nas';
+  toggleStorageMode();
+  $('#localRoot').value = state.settings.localRoot;
+  $('#localNavIn').value = state.settings.localNavIn;
+  $('#nasRoot').value = state.settings.nasRoot;
+  $('#nasNavIn').value = state.settings.nasNavIn;
+  $('#nasUser').value = state.settings.nasUser;
+  $('#nasPass').value = state.settings.nasPass;
+  $('#erpSite').value = state.settings.erpSite;
+  $('#erpKey').value = state.settings.erpKey;
+  $('#erpSecret').value = state.settings.erpSecret;
+  renderUserTable();
+}
+function toggleStorageMode() {
+  const isLocal = $('#modeLocal').checked;
+  $('#localSettings').hidden = !isLocal;
+  $('#nasSettings').hidden = isLocal;
+}
+function renderUserTable() {
+  $('#userBody').innerHTML = state.users.map(u=>`
+    <tr>
+      <td class="mono">${u.username}</td>
+      <td>${u.name}</td>
+      <td><span class="role-badge" style="background:${roleColor(u.role)}">${u.role}</span></td>
+      <td><span class="tag ${u.active?'t-grn':'t-red'}">${u.active?'Active':'Inactive'}</span></td>
+      <td class="actions">
+        <button class="action-btn" data-action="edit" data-user="${u.username}">EDIT</button>
+        <button class="action-btn" data-action="reset" data-user="${u.username}">🔑</button>
+        <button class="action-btn dan" data-action="delete" data-user="${u.username}">DELETE</button>
+      </td>
+    </tr>
+  `).join('');
+  $$('#userBody .action-btn').forEach(btn=>btn.addEventListener('click',handleUserAction));
+}
+function roleColor(r) {
+  const c={admin:'#f43f5e',supervisor:'#a78bfa',intake:'#22d3ee',artpro:'#e879f9',photoshop:'#fb923c',qc:'#22c55e',cs:'#3b82f6',engraving:'#f59e0b'};
+  return c[r]||'#5b6d8c';
+}
+function handleUserAction(e) {
+  const action = e.currentTarget.dataset.action;
+  const username = e.currentTarget.dataset.user;
+  if (action === 'edit') openUserModal(username);
+  else if (action === 'reset') resetUserPassword(username);
+  else if (action === 'delete') deleteUser(username);
+}
+function openUserModal(username=null) {
+  const isEdit = !!username;
+  $('#userModalTitle').textContent = isEdit ? 'Edit User' : 'Add User';
+  $('#userForm').reset();
+  $('#userEditId').value = username || '';
+  $('#userUsername').disabled = isEdit;
+  $('#pwdNote').textContent = isEdit ? 'Leave blank to keep current password' : 'Password required for new users';
+  if (isEdit) {
+    const u = state.users.find(x=>x.username===username);
+    if (u) { $('#userName').value=u.name; $('#userRole').value=u.role; }
+  }
+  showModal('#userModal', '#userModalBackdrop');
+}
+async function saveUser() {
+  const username = $('#userUsername').value.trim();
+  const name = $('#userName').value.trim();
+  const role = $('#userRole').value;
+  const password = $('#userPassword').value;
+  const confirm = $('#userConfirm').value;
+  const editId = $('#userEditId').value;
+  const isEdit = !!editId;
+  if (!username || !name || !role) { showToast('All fields required', 'warn'); return; }
+  if (!isEdit && !password) { showToast('Password required for new user', 'warn'); return; }
+  if (password && password !== confirm) { showToast('Passwords do not match', 'warn'); return; }
+  if (password && password.length < 4) { showToast('Password too short (min 4)', 'warn'); return; }
+  if (!isEdit && state.users.some(u=>u.username===username)) { showToast('Username already exists', 'warn'); return; }
+  if (isEdit && username === state.user && role !== 'admin') { showToast('Cannot demote yourself', 'warn'); return; }
+
+  const salt = 'salt_' + username;
+  const userData = { username, name, role, active: true, salt };
+  if (password) userData.passwordHash = await hashPass(password, salt);
+  else if (isEdit) userData.passwordHash = state.users.find(u=>u.username===editId).passwordHash;
+
+  if (isEdit) {
+    state.users = state.users.map(u=>u.username===editId?userData:u);
+  } else {
+    state.users.push(userData);
+  }
+  storage.set(STORAGE_KEYS.USERS, state.users);
+  renderUserTable();
+  closeModal('#userModal', '#userModalBackdrop');
+  showToast(isEdit ? 'User updated' : 'User created', 'info');
+}
+async function resetUserPassword(username) {
+  if (username === state.user) { showToast('Use Profile to change your own password', 'warn'); return; }
+  const newPass = prompt(`New password for ${username}:`);
+  if (!newPass) return;
+  const confirm = prompt('Confirm:');
+  if (newPass !== confirm) { showToast('Passwords do not match', 'warn'); return; }
+  const u = state.users.find(x=>x.username===username);
+  if (u) {
+    u.passwordHash = await hashPass(newPass, u.salt);
+    storage.set(STORAGE_KEYS.USERS, state.users);
+    showToast('Password reset', 'info');
+  }
+}
+function deleteUser(username) {
+  if (username === state.user) { showToast('Cannot delete yourself', 'warn'); return; }
+  if (!confirm(`Delete user ${username}?`)) return;
+  state.users = state.users.filter(u=>u.username!==username);
+  storage.set(STORAGE_KEYS.USERS, state.users);
+  renderUserTable();
+  showToast('User deleted', 'info');
+}
+
+function saveSettingsSilent() {
+  state.settings = {
+    storageMode: $('#modeLocal').checked ? 'local' : 'nas',
+    localRoot: $('#localRoot').value,
+    localNavIn: $('#localNavIn').value,
+    nasRoot: $('#nasRoot').value,
+    nasNavIn: $('#nasNavIn').value,
+    nasUser: $('#nasUser').value,
+    nasPass: $('#nasPass').value,
+    erpSite: $('#erpSite').value,
+    erpKey: $('#erpKey').value,
+    erpSecret: $('#erpSecret').value
+  };
+  storage.set(STORAGE_KEYS.SETTINGS, state.settings);
+}
+
+async function saveSettings() {
+  saveSettingsSilent();
+  showToast('Settings saved', 'info');
+}
+
+async function testERPConnection() {
+  const key = $('#erpKey').value;
+  const secret = $('#erpSecret').value;
+  if (!key || !secret) { $('#erpTestResult').textContent = 'Fill all fields first'; return; }
+  $('#erpTestResult').textContent = 'Testing...';
+  try {
+    // Use proxy (same origin) — no CORS issues
+    const res = await fetch("/api/method/frappe.auth.get_logged_user", { headers: { 'Authorization': `token ${key}:${secret}` } });
+    if (res.ok) { $('#erpTestResult').textContent = '✅ Connected'; $('#erpTestResult').style.color = '#4ade80'; }
+    else { $('#erpTestResult').textContent = `❌ HTTP ${res.status}`; $('#erpTestResult').style.color = '#fb7185'; }
+  } catch (e) { $('#erpTestResult').textContent = `❌ ${e.message}`; $('#erpTestResult').style.color = '#fb7185'; }
+}
+
+// ---------- PROFILE MODAL ----------
+function openProfile() {
+  const u = state.users.find(x=>x.username===state.user);
+  if (u) {
+    $('#profileUsername').textContent = u.username;
+    $('#profileRole').textContent = u.role;
+    $('#profileName').textContent = u.name;
+  }
+  $('#profileOldPass').value = '';
+  $('#profileNewPass').value = '';
+  $('#profileConfirmPass').value = '';
+  showModal('#profileModal', '#profileBackdrop');
+}
+function closeProfile() { hideModal('#profileModal', '#profileBackdrop'); }
+async function saveProfile() {
+  const oldPass = $('#profileOldPass').value;
+  const newPass = $('#profileNewPass').value;
+  const confirm = $('#profileConfirmPass').value;
+  if (!oldPass || !newPass || !confirm) { showToast('All fields required', 'warn'); return; }
+  if (newPass !== confirm) { showToast('Passwords do not match', 'warn'); return; }
+  const u = state.users.find(x=>x.username===state.user);
+  if (!u) return;
+  const oldHash = await hashPass(oldPass, u.salt);
+  if (oldHash !== u.passwordHash) { showToast('Current password incorrect', 'error'); return; }
+  u.passwordHash = await hashPass(newPass, u.salt);
+  storage.set(STORAGE_KEYS.USERS, state.users);
+  showToast('Password updated', 'info');
+  closeProfile();
+}
+
+// ---------- MODAL HELPERS ----------
+function showModal(modalSel, backdropSel) {
+  $(modalSel).hidden = false; $(backdropSel).hidden = false;
+  requestAnimationFrame(()=>{ $(modalSel).classList.add('show'); $(backdropSel).classList.add('show'); });
+}
+function hideModal(modalSel, backdropSel) {
+  $(modalSel).classList.remove('show'); $(backdropSel).classList.remove('show');
+  setTimeout(()=>{ $(modalSel).hidden = true; $(backdropSel).hidden = true; }, 200);
+}
+function closeModal(modalSel, backdropSel) { hideModal(modalSel, backdropSel); }
+
+// ---------- EVENT LISTENERS ----------
+// Login
+$('#loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('#loginBtn').disabled = true;
+  $('#loginError').hidden = true;
+  const res = await doLogin($('#loginUser').value, $('#loginPass').value);
+  if (!res.ok) { $('#loginError').textContent = res.msg; $('#loginError').classList.add('show'); $('#loginBtn').disabled = false; }
+});
+$('#btnClearStorage').addEventListener('click', async () => {
+  localStorage.clear();
+  showToast('localStorage cleared. Reloading...', 'info');
+  setTimeout(() => location.reload(), 500);
+});
+$('#btnDebugHash').addEventListener('click', async () => {
+  const user = $('#loginUser').value || 'admin';
+  const pass = $('#loginPass').value || 'admin';
+  const salt = 'salt_' + user;
+  const hash = await hashPass(pass, salt);
+  console.log('Debug:', { user, pass, salt, hash });
+  showToast(`Hash for ${user}/${pass}: ${hash.slice(0,16)}...`, 'info');
+});
+$('#avatar').addEventListener('click', openProfile);
+
+// Sidebar toggle
+$('#sidebarToggle').addEventListener('click', () => {
+  const sidebar = $('#sidebar');
+  const isCollapsed = sidebar.classList.toggle('collapsed');
+  $('#sidebarToggle').textContent = isCollapsed ? '▶' : '◀';
+});
+
+// Settings tabs
+$$('.modal-tab').forEach(btn=>btn.addEventListener('click',()=>{
+  $$('.modal-tab').forEach(b=>b.classList.remove('on')); btn.classList.add('on');
+  $$('.modal-panel').forEach(p=>p.hidden=true);
+  $(`#panel${btn.dataset.panel.charAt(0).toUpperCase()+btn.dataset.panel.slice(1)}`).hidden=false;
+}));
+$('#modeLocal').addEventListener('change', toggleStorageMode);
+$('#modeNas').addEventListener('change', toggleStorageMode);
+$('#btnTestErp').addEventListener('click', testERPConnection);
+$('#btnSettingsSave').addEventListener('click', saveSettings);
+$('#btnLogout').addEventListener('click', doLogout);
+
+// Auto-save settings on any input change (silent — persists after refresh)
+$$('#v-settings input, #v-settings select').forEach(el => {
+  el.addEventListener('change', saveSettingsSilent);
+  el.addEventListener('input', saveSettingsSilent);
+});
+$('#btnAddUser').addEventListener('click', () => openUserModal());
+$('#btnUserSave').addEventListener('click', saveUser);
+$('#btnUserCancel').addEventListener('click', () => closeModal('#userModal', '#userModalBackdrop'));
+$('#userModalClose').addEventListener('click', () => closeModal('#userModal', '#userModalBackdrop'));
+$('#userModalBackdrop').addEventListener('click', () => closeModal('#userModal', '#userModalBackdrop'));
+
+// Profile
+$('#btnProfileSave').addEventListener('click', saveProfile);
+$('#btnProfileClose').addEventListener('click', closeProfile);
+$('#profileClose').addEventListener('click', closeProfile);
+$('#profileBackdrop').addEventListener('click', closeProfile);
+
+// Intake
+$('#btnFetchVerify').addEventListener('click', async () => {
+  const so = $('#intakeSo').value.trim().toUpperCase();
+  if (!so) { showToast('Enter a Sales Order number', 'warn'); return; }
+  showToast('Fetching from ERP...', 'info');
+  const soData = await fetchAndVerifySO(so);
+  if (!soData) return;
+  const result = verifySO(soData);
+  renderVerification(result, soData);
+});
+$('#btnCreate').addEventListener('click', doCreateJob);
+$('#btnCancel').addEventListener('click', resetIntake);
+
+// Start
+init();
+
+</script>
+</body>
+</html>

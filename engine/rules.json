@@ -1,0 +1,72 @@
+{
+  "_comment": "Shop rules for gravure job-card -> XML automation. Edit these to match your plant.",
+  "_status": "MACHINE and SHOP POLICY values are UNVERIFIED (verified=false) and are NOT emitted. Set a value AND verified=true only after the plant confirms it in writing.",
+
+  "_legacyDefaults": {
+    "_comment": "Only used by the old PDF path when build_job(strict=False) is called explicitly. Never used by the ERP path. Do not add new values here.",
+    "screenRuling": 60,
+    "qualityMode": "Standard",
+    "trapWidthMM": 0.15,
+    "eyeMarkPosition": "TOP_RIGHT",
+    "copperThicknessMM": 0.35,
+    "resolution": 2540,
+    "cellAngleDeg": 45,
+    "cellDepthMicron": 35,
+    "wallAngleDeg": 130,
+    "landWidthMM": 0.02
+  },
+
+  "machine": {
+    "_comment": "Properties of the engraving machine, identical for every job. Not job data. Left null until the plant confirms each value; a null or verified=false blocks the ticket.",
+    "verified": false,
+    "resolution": null,
+    "cellAngleDeg": null,
+    "cellDepthMicron": null,
+    "wallAngleDeg": null,
+    "landWidthMM": null,
+    "copperThicknessMM": null
+  },
+
+  "shopPolicy": {
+    "_comment": "Plant-wide decisions that vary by job. No ERP field exists for any of these. Each needs an approved value or an approved per-job rule before a ticket can be released.",
+    "verified": false,
+    "screenRuling": null,
+    "proofOn": null,
+    "eyeMarkPosition": null,
+    "trapWidthMM": null,
+    "qualityMode": null,
+    "whiteChokeMM": null,
+    "proofRequired": null,
+    "firstArticleInspection": null,
+    "columnColorSequencing": null
+  },
+
+  "ripRouting": [
+    { "maxRuling": 65,  "ripFolder": "RIP_500",  "minRuling": 0 },
+    { "maxRuling": 120, "ripFolder": "RIP_1000", "minRuling": 66 },
+    { "maxRuling": 999, "ripFolder": "RIP_2000", "minRuling": 121 }
+  ],
+
+  "processColors": ["black", "cyan", "magenta", "yellow", "k", "c", "m", "y"],
+
+  "whiteKeywords": ["white", "opaque white"],
+  "technicalInkKeywords": ["varnish", "lacquer", "coating", "die-line", "die line", "dieline", "crease", "keyline", "tracker"],
+  "spotKeywords": ["pantone", "pms", "spot", "reflex", "485", "300", "185"],
+
+  "whiteSubstrateKeywords": ["white", "ldpe- white", "pearl", "opaque", "coex"],
+
+  "colorAbbrev": {
+    "black": "K",
+    "cyan": "C",
+    "magenta": "M",
+    "yellow": "Y",
+    "white": "W"
+  },
+
+  "inkNameMap": {
+    "black": "Process_Black",
+    "cyan": "Process_Cyan",
+    "magenta": "Process_Magenta",
+    "yellow": "Process_Yellow"
+  }
+}

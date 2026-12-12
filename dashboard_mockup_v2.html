@@ -1,0 +1,755 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gravure Automation — Machine Timeline (v2)</title>
+<style>
+*{box-sizing:border-box}
+:root{
+  --bg:#070b14; --panel:#0e1626; --panel2:#121c2f; --panel3:#16223a;
+  --line:#1d2a42; --line2:#2a3a58; --line3:#354a6e;
+  --tx:#e8eefb; --mut:#8194b4; --dim:#5b6d8c; --dim2:#4a5b76;
+  --cyan:#22d3ee; --green:#22c55e; --amber:#f59e0b; --red:#f43f5e;
+  --violet:#a78bfa; --blue:#3b82f6; --orange:#fb923c;
+  --r:12px; --r2:8px;
+  --mono:"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
+  --now:#22d3ee;
+}
+html,body{margin:0}
+body{
+  font:13.5px/1.5 "Segoe UI",system-ui,-apple-system,Inter,sans-serif;
+  color:var(--tx);
+  background:
+    radial-gradient(1000px 500px at 8% -8%, #0d1a30 0%, transparent 55%),
+    radial-gradient(800px 400px at 95% 0%, #101b2e 0%, transparent 50%),
+    var(--bg);
+  min-height:100vh;-webkit-font-smoothing:antialiased;
+}
+::selection{background:#1e3a5f}
+mark{background:#1b4a5c;color:#a5f3fc;border-radius:2px;padding:0 2px}
+
+/* ---------- mock banner ---------- */
+.mockbar{
+  background:linear-gradient(90deg,#3a2a05,#4a3406);
+  border-bottom:1px solid #6b4d0a;color:#fbd38d;font-size:11px;
+  letter-spacing:.05em;text-transform:uppercase;padding:6px 18px;
+  display:flex;gap:10px;align-items:center;font-weight:600;
+}
+.mockbar b{color:#fde68a}
+
+/* ---------- top bar ---------- */
+.topbar{
+  position:sticky;top:0;z-index:60;display:flex;align-items:center;gap:14px;
+  padding:10px 16px;background:rgba(9,14,25,.92);backdrop-filter:blur(16px);
+  border-bottom:1px solid var(--line);
+}
+.brand{display:flex;align-items:center;gap:10px;min-width:0;flex:none}
+.logo{
+  width:36px;height:36px;border-radius:10px;flex:none;
+  background:linear-gradient(145deg,#1e3a5f,#0b1524);border:1px solid #2c446b;
+  display:grid;place-items:center;font-weight:800;letter-spacing:.5px;color:#9fd7ff;font-size:12px;
+}
+.brand h1{font-size:14px;margin:0;font-weight:650;letter-spacing:.1px;white-space:nowrap}
+.brand p{margin:1px 0 0;font-size:10.5px;color:var(--dim);white-space:nowrap}
+.badges{display:flex;gap:5px;flex-wrap:wrap;margin-left:4px}
+.badge{
+  display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;
+  font-size:10px;font-weight:700;border:1px solid var(--line2);background:#0b1322;
+  color:var(--mut);letter-spacing:.04em;white-space:nowrap;
+}
+.badge.mode{border-color:#1d4b57;background:#05242d;color:#67e8f9}
+.badge.kill{border-color:#5c1b2b;background:#250a11;color:#fb7185}
+.badge.gate{border-color:#2d2a55;background:#131228;color:#c4b5fd}
+.spacer{flex:1}
+
+/* ---------- search ---------- */
+.searchwrap{position:relative;flex:1;max-width:520px;min-width:240px}
+.search{
+  display:flex;align-items:center;gap:10px;
+  background:#0a1324;border:1px solid #24365a;border-radius:12px;
+  padding:0 14px;height:42px;transition:border-color .15s,box-shadow .15s;
+}
+.search:focus-within{border-color:#1a7f8f;box-shadow:0 0 0 3px rgba(34,211,238,.12);background:#0c182a}
+.search svg{flex:none;opacity:.55}
+.search input{
+  flex:1;background:none;border:0;outline:0;color:var(--tx);
+  font:14px inherit;min-width:0;
+}
+.search input::placeholder{color:#63769a}
+.search .clr{display:none;border:0;background:#1a2942;color:#9fb6d6;border-radius:7px;width:24px;height:24px;cursor:pointer;font-size:12px;line-height:1;flex:none}
+.search.has .clr{display:block}
+.search.has kbd{display:none}
+.search kbd{font:10px var(--mono);border:1px solid var(--line2);border-radius:5px;padding:1px 6px;color:#7286a8;background:#0e1728;flex:none}
+
+.results{
+  position:absolute;top:48px;left:0;right:0;z-index:80;
+  background:#0b1526;border:1px solid #26375a;border-radius:12px;
+  box-shadow:0 20px 60px -20px #000,0 0 0 1px rgba(255,255,255,.02) inset;overflow:hidden;
+}
+.rhead{padding:8px 12px;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);font-weight:700;border-bottom:1px solid #16233b;display:flex;align-items:center;gap:8px}
+.rhead .x{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:600;color:#63769a}
+.rrow{width:100%;text-align:left;background:none;border:0;cursor:pointer;font:inherit;color:inherit;display:grid;grid-template-columns:138px 1fr auto;gap:10px;align-items:center;padding:9px 12px;border-bottom:1px solid #111c30}
+.rrow:hover,.rrow.sel{background:#12233c}
+.rrow .rno{font:600 11px var(--mono);color:#bfe3ff;white-space:nowrap}
+.rrow .rn{min-width:0}
+.rrow .rn b{display:block;font-size:12px;font-weight:600;color:#e2ebfa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rrow .rn span{display:block;font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rfoot{padding:7px 12px;font-size:10px;color:#63769a;display:flex;gap:10px;align-items:center;background:#0a1322}
+.rfoot kbd{font:9px var(--mono);border:1px solid #24365a;border-radius:4px;padding:0 4px;color:#8fa7c9;background:#101c30}
+.empty-res{padding:16px 12px;font-size:12px;color:var(--mut);line-height:1.7}
+.empty-res b{color:#fbbf24}
+.sugg{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
+.sugg button{font:11px inherit;background:#12203a;border:1px solid #27395c;color:#a9c4e6;padding:3px 8px;border-radius:6px;cursor:pointer}
+.sugg button:hover{background:#17294a;border-color:#35507d}
+
+.clock{text-align:right;font-variant-numeric:tabular-nums;flex:none}
+.clock b{display:block;font:600 14px var(--mono);letter-spacing:.5px}
+.clock span{font-size:10px;color:var(--dim)}
+.avatar{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;flex:none;background:linear-gradient(145deg,#243b5e,#122033);border:1px solid #2c446b;font-size:11px;font-weight:700;color:#bfe3ff}
+
+/* ---------- toolbar ---------- */
+.toolbar{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  background:rgba(14,22,38,.72);border:1px solid var(--line);border-radius:12px;
+  padding:9px 10px;margin:14px 16px;
+}
+.toolbar .seg{display:flex;background:#0a1322;border:1px solid var(--line2);border-radius:9px;padding:2px}
+.toolbar .seg button{font:600 11.5px inherit;border:0;background:none;color:var(--mut);padding:5px 10px;border-radius:7px;cursor:pointer;display:flex;align-items:center;gap:5px}
+.toolbar .seg button.on{background:#16243c;color:#93e8fc;box-shadow:0 1px 0 #000 inset}
+.toolbar .fld{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--dim);font-weight:600}
+.toolbar .fld select{font:12px inherit;background:#0a1322;border:1px solid var(--line2);color:#cfe0ff;border-radius:8px;padding:5px 9px;outline:none;cursor:pointer;max-width:170px}
+.toolbar .fld select:focus{border-color:#1a7f8f}
+.toolbar .pillbtn{font:600 11.5px inherit;background:#0a1322;border:1px solid var(--line2);color:#9fb6d6;padding:5px 10px;border-radius:8px;cursor:pointer;display:flex;align-items:center;gap:6px}
+.toolbar .pillbtn:hover{border-color:#35507d;color:#cfe0ff}
+.toolbar .pillbtn.on{background:#3a2a05;border-color:#6b4d0a;color:#fbbf24}
+.toolbar .pillbtn.on.red{background:#2a0812;border-color:#5c1b2b;color:#fb7185}
+.toolbar .ghost{font:600 11.5px inherit;background:none;border:1px solid transparent;color:#63769a;padding:5px 9px;border-radius:8px;cursor:pointer}
+.toolbar .ghost:hover{color:#cfe0ff;border-color:var(--line2)}
+.toolbar .count{margin-left:auto;font-size:11px;color:var(--dim)}
+.toolbar .count b{color:#cfe0ff;font-weight:650}
+
+/* ---------- timeline header ---------- */
+.tlhead{display:flex;align-items:center;gap:16px;padding:0 16px 10px}
+.tlhead h2{font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:#a9bcd8;margin:0}
+.tlcontrols{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:11px;color:var(--dim)}
+.tlcontrols label{display:flex;align-items:center;gap:6px;cursor:pointer}
+.tlcontrols input[type=range]{width:140px;accent-color:var(--cyan)}
+.tlcontrols .zoomv{font-family:var(--mono);color:#9fb6d6;min-width:48px;text-align:right}
+
+/* ---------- TIMELINE AREA ---------- */
+.timeline-wrap{padding:0 16px 30px}
+.timeline-header{
+  display:grid;grid-template-columns:200px 1fr;gap:0;
+  background:#0a1324;border:1px solid var(--line);border-bottom:0;border-radius:var(--r) var(--r) 0 0;
+  position:sticky;top:66px;z-index:30;
+}
+.tl-col{padding:10px 12px;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);font-weight:700;border-right:1px solid var(--line);background:#0b1423}
+.tl-col:last-child{border-right:0}
+.time-ruler{
+  display:flex;height:28px;background:#070f1c;border-top:1px solid var(--line);position:sticky;top:106px;z-index:25;
+}
+.ruler-major,.ruler-minor{position:relative;height:100%}
+.ruler-major::before{content:attr(data-t);position:absolute;top:2px;left:0;font:10px var(--mono);color:#7dd3fc;white-space:nowrap}
+.ruler-minor::before{content:"";position:absolute;top:0;left:0;width:1px;height:100%;background:#1c2a44}
+
+.machine-lane{
+  display:grid;grid-template-columns:200px 1fr;gap:0;
+  border:1px solid var(--line);border-top:0;border-radius:0 0 var(--r) var(--r);
+  background:rgba(14,22,38,.72);overflow:hidden;
+}
+.machine-lane:not(:last-child){margin-bottom:10px}
+
+.machine-header{
+  display:flex;align-items:center;gap:10px;padding:12px 14px;
+  background:linear-gradient(180deg,#131e33,#0d1729);border-right:1px solid var(--line);border-bottom:1px solid var(--line);
+}
+.machine-header .icon{width:36px;height:36px;border-radius:9px;display:grid;place-items:center;font-weight:800;font-size:13px;color:#000;flex:none}
+.machine-header .icon.ohio{background:linear-gradient(145deg,#22d3ee,#0e7490);color:#001a26}
+.machine-header .icon.daet{background:linear-gradient(145deg,#a78bfa,#7c3aed);color:#001a26}
+.machine-header .info{flex:1;min-width:0}
+.machine-header .name{font-weight:700;font-size:13px;color:#e2ebfa}
+.machine-header .meta{font-size:10.5px;color:var(--dim);display:flex;gap:8px;flex-wrap:wrap}
+.machine-header .meta .tag{font-size:9px;font-weight:700;padding:1px 6px;border-radius:5px;background:#1a2942;color:#a9c4e6}
+.machine-header .load{text-align:right;font:12px var(--mono);color:#7dd3fc}
+.machine-header .load span{display:block;font-size:10px;color:var(--dim);font-family:inherit}
+
+.lane-body{
+  position:relative;height:140px;overflow-x:auto;overflow-y:hidden;
+}
+.lane-body::-webkit-scrollbar{height:8px}
+.lane-body::-webkit-scrollbar-thumb{background:#1c2a44;border-radius:8px}
+
+/* time canvas background */
+.time-canvas{position:absolute;inset:0;pointer-events:none}
+.time-canvas .gridline{position:absolute;top:0;bottom:0;width:1px;background:#142038}
+.time-canvas .gridline.major{background:#1c2a44}
+.time-canvas .nowline{position:absolute;top:0;bottom:0;width:2px;background:var(--now);box-shadow:0 0 8px var(--now);z-index:5}
+
+/* CYLINDER BLOCKS */
+.cylinder{
+  position:absolute;top:8px;height:124px;border-radius:10px;
+  box-shadow:0 4px 16px -6px #000, inset 0 1px 0 rgba(255,255,255,.05);
+  cursor:pointer;transition:transform .12s,box-shadow .12s;
+  display:flex;flex-direction:column;overflow:hidden;
+}
+.cylinder:hover{transform:translateY(-2px);box-shadow:0 8px 24px -8px #000;z-index:10}
+.cylinder:focus-visible{outline:2px solid #22d3ee;outline-offset:2px}
+
+.cyl-top{
+  display:flex;align-items:center;gap:8px;padding:8px 10px;
+  background:rgba(0,0,0,.25);border-bottom:1px solid rgba(255,255,255,.05);
+}
+.cyl-id{font:600 11px var(--mono);color:#fff;letter-spacing:.2px;white-space:nowrap}
+.cyl-colour{width:18px;height:18px;border-radius:4px;display:grid;place-items:center;font:700 8px var(--mono);color:#000;border:1px solid rgba(255,255,255,.3);flex:none}
+.cyl-status{margin-left:auto;font-size:8.5px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;padding:2px 6px;border-radius:5px;background:rgba(0,0,0,.35);color:#cfe0ff}
+.cyl-status.run{background:rgba(34,211,238,.2);color:#7dd3fc}
+.cyl-status.done{background:rgba(34,197,94,.2);color:#4ade80}
+.cyl-status.wait{background:rgba(245,158,11,.2);color:#fbbf24}
+.cyl-status.exception{background:rgba(244,63,94,.2);color:#fb7185}
+
+.cyl-mid{flex:1;padding:8px 10px;display:flex;flex-direction:column;justify-content:center;min-height:0}
+.cyl-job{font-weight:600;font-size:11.5px;color:#e2ebfa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cyl-cust{font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cyl-progress{margin-top:6px;height:5px;border-radius:3px;background:rgba(0,0,0,.3);overflow:hidden}
+.cyl-progress span{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,#0e7490,#22d3ee)}
+.cyl-progress.done span{background:linear-gradient(90deg,#15803d,#4ade80)}
+.cyl-progress.exception span{background:linear-gradient(90deg,#9f1239,#fb7185)}
+
+.cyl-bot{
+  display:flex;align-items:center;gap:8px;padding:6px 10px;
+  background:rgba(0,0,0,.2);border-top:1px solid rgba(255,255,255,.04);
+  font-size:10px;color:var(--dim);flex-wrap:wrap
+}
+.cyl-bot .lpi{font-family:var(--mono);color:#7dd3fc;font-weight:600}
+.cyl-bot .depth{font-family:var(--mono);color:#a78bfa}
+.cyl-bot .cell{font-size:9px;padding:1px 5px;border-radius:4px;background:#1a2942;color:#a9c4e6}
+.cyl-bot .warn{color:#fbbf24;font-weight:600}
+
+/* ---------- drawer (detail panel) ---------- */
+.drawer{
+  position:fixed;right:0;top:0;bottom:0;width:420px;max-width:100vw;
+  background:linear-gradient(180deg,#0e1626,#0a1324);
+  border-left:1px solid var(--line);box-shadow:-20px 0 60px -20px #000;
+  z-index:100;display:flex;flex-direction:column;transform:translateX(100%);transition:transform .25s cubic-bezier(.2,.8,.2,1);
+}
+.drawer.open{transform:translateX(0)}
+.drawer-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.5);opacity:0;visibility:hidden;transition:opacity .25s,visibility .25s;z-index:99}
+.drawer-backdrop.show{opacity:1;visibility:visible}
+
+.drawer-header{
+  display:flex;align-items:center;justify-content:space-between;padding:14px 16px;
+  border-bottom:1px solid var(--line);background:rgba(9,14,25,.9);flex:none;
+}
+.drawer-header h3{margin:0;font-size:13px;font-weight:650}
+.drawer-close{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;background:#12203a;border:1px solid var(--line2);color:#9fb6d6;cursor:pointer;font-size:16px;line-height:1}
+.drawer-close:hover{background:#17294a;border-color:#35507d;color:#cfe0ff}
+
+.drawer-body{flex:1;overflow:auto;padding:14px 16px}
+.drawer-section{margin-bottom:18px}
+.drawer-section h4{margin:0 0 10px;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:#9fb6d6;font-weight:700;display:flex;align-items:center;gap:8px}
+.drawer-section h4 .cnt{font-family:var(--mono);font-size:11px;color:var(--dim);font-weight:500}
+.drawer-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px}
+.drawer-grid .item{background:#0d1729;border:1px solid var(--line2);border-radius:8px;padding:8px 10px}
+.drawer-grid .item.full{grid-column:1/-1}
+.drawer-grid .k{font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);font-weight:650}
+.drawer-grid .v{font-size:12px;font-weight:600;margin-top:2px;color:#e2ebfa}
+.drawer-grid .v small{color:var(--dim);font-weight:500;font-size:10px}
+
+.drawer-timeline{display:flex;flex-direction:column;gap:6px}
+.dt-row{display:grid;grid-template-columns:18px 1fr auto;gap:8px;padding:6px 0;align-items:start}
+.dt-row .rail{display:flex;justify-content:center;position:relative}
+.dt-row .rail::before{content:"";position:absolute;top:12px;bottom:-6px;width:1px;background:#1c2a44}
+.dt-row:last-child .rail::before{display:none}
+.dt-dot{width:8px;height:8px;border-radius:50%;background:#2a3a58;margin-top:3px;flex:none;z-index:1;box-shadow:0 0 0 3px #0d1729}
+.dt-row.done .dt-dot{background:var(--green)}
+.dt-row.run .dt-dot{background:var(--cyan);box-shadow:0 0 0 3px #0d1729,0 0 10px var(--cyan)}
+.dt-row.exception .dt-dot{background:var(--red);box-shadow:0 0 0 3px #0d1729,0 0 10px var(--red)}
+.dt-row.pending{opacity:.4}
+.dt-row .st{font-size:11.5px;font-weight:600;color:#c9d9f0}
+.dt-row.done .st{color:#9fb6d6;font-weight:500}
+.dt-row.pending .st{color:#6b7f9e;font-weight:500}
+.dt-row .nt{font-size:9.5px;color:var(--dim);margin-top:1px}
+.dt-row .tm{font:10px var(--mono);color:var(--dim);white-space:nowrap;padding-top:2px}
+
+.drawer-actions{display:flex;gap:8px;padding-top:12px;border-top:1px solid var(--line);flex:none}
+.drawer-actions button{flex:1;font:600 12px inherit;padding:9px;border-radius:9px;cursor:pointer}
+.drawer-actions .pri{background:#0b3b46;border:1px solid #0e5c6b;color:#7dd3fc}
+.drawer-actions .sec{background:#12203a;border:1px solid #27395c;color:#bcd4f2}
+.drawer-actions .dan{background:#2a0812;border:1px solid #5c1b2b;color:#fda4af}
+
+/* ---------- exceptions panel (slide from bottom) ---------- */
+.exc-panel{
+  position:fixed;left:16px;right:16px;bottom:16px;max-height:320px;
+  background:rgba(14,22,38,.95);border:1px solid var(--line);border-radius:var(--r);
+  box-shadow:0 -10px 40px -10px #000;z-index:80;transform:translateY(100%);transition:transform .3s cubic-bezier(.2,.8,.2,1);
+  display:flex;flex-direction:column;overflow:hidden;
+}
+.exc-panel.open{transform:translateY(0)}
+.exc-header{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--line);background:rgba(9,14,25,.9);flex:none}
+.exc-header h4{margin:0;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#fb7185}
+.exc-header .cnt{font:12px var(--mono);color:#fb7185}
+.exc-close{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;background:#12203a;border:1px solid var(--line2);color:#9fb6d6;cursor:pointer;font-size:14px;line-height:1}
+.exc-body{flex:1;overflow:auto;padding:8px}
+.exc-row{display:grid;grid-template-columns:120px 1fr auto auto;gap:10px;align-items:start;padding:8px 6px;border-bottom:1px solid #111c30;font-size:11px}
+.exc-row:last-child{border-bottom:0}
+.exc-row .job{font:600 11px var(--mono);color:#bfe3ff}
+.exc-row .reason{color:#c3d4ea}
+.exc-row .age{font:11px var(--mono);color:#fbbf24}
+.exc-row .act{font-size:10px}
+
+/* ---------- kpi strip ---------- */
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;padding:0 16px;margin-bottom:8px}
+.kpi{background:linear-gradient(180deg,rgba(18,28,47,.9),rgba(12,19,33,.9));border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;position:relative}
+.kpi::after{content:"";position:absolute;inset:0 0 auto 0;height:2px;background:linear-gradient(90deg,var(--cyan),transparent);opacity:.5}
+.kpi.k-green::after{background:linear-gradient(90deg,var(--green),transparent)}
+.kpi.k-amber::after{background:linear-gradient(90deg,var(--amber),transparent)}
+.kpi.k-red::after{background:linear-gradient(90deg,var(--red),transparent)}
+.kpi .lbl{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);font-weight:650}
+.kpi .val{font-size:22px;font-weight:700;letter-spacing:-.5px;margin-top:1px;font-variant-numeric:tabular-nums}
+.kpi .val small{font-size:10.5px;font-weight:600;color:var(--mut);margin-left:3px}
+.kpi .sub{font-size:10px;color:var(--dim);margin-top:1px}
+.kpi .sub b{color:#9fb6d6;font-weight:600}
+
+/* ---------- responsive ---------- */
+@media(max-width:1100px){
+  .machine-header{flex-wrap:wrap}
+  .machine-header .load{width:100%;text-align:left;margin-top:6px;border-top:1px solid var(--line);padding-top:8px}
+  .drawer{width:360px}
+}
+@media(max-width:760px){
+  .timeline-header{grid-template-columns:160px 1fr}
+  .drawer{width:100vw}
+  .exc-panel{left:0;right:0;border-radius:0}
+}
+</style>
+</head>
+<body>
+
+<div class="mockbar">
+  <span class="dot"></span>
+  <b>v2 mockup — Machine Timeline</b> — cylinders on machines, time horizontal. Static data.
+</div>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">KG</div>
+    <div>
+      <h1>Gravure Automation</h1>
+      <p>Machine timeline · cylinder scheduling</p>
+    </div>
+  </div>
+  <div class="badges">
+    <span class="badge mode">● DEV</span>
+    <span class="badge kill">■ KILL SWITCH ON</span>
+    <span class="badge gate">GATE G1</span>
+  </div>
+  <div class="spacer"></div>
+  <div class="searchwrap">
+    <div class="search" id="searchbox">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
+      <input id="q" type="text" autocomplete="off" spellcheck="false" placeholder="Search cylinder, job, customer, LPI…" aria-label="Search">
+      <button class="clr" id="clr" aria-label="Clear">✕</button>
+      <kbd>/</kbd>
+    </div>
+    <div class="results" id="res" hidden></div>
+  </div>
+  <div class="clock"><b id="clock">14:32:07</b><span>refresh 15s</span></div>
+  <div class="avatar">MP</div>
+</header>
+
+<div class="toolbar">
+  <div class="seg" role="tablist">
+    <button id="vbtn-tl" class="on" data-view="tl">📅 Timeline</button>
+    <button id="vbtn-list" data-view="list">☰ Cylinder List</button>
+    <button id="vbtn-board" data-view="board">▦ Job Board</button>
+  </div>
+  <label class="fld">Machine
+    <select id="f-machine"><option value="">All</option><option>Ohio GT</option><option>Daetwyler GS 2215</option></select>
+  </label>
+  <label class="fld">Status
+    <select id="f-status"><option value="">All</option><option>RUNNING</option><option>WAITING</option><option>DONE</option><option>EXCEPTION</option></select>
+  </label>
+  <button class="pillbtn" id="f-warn" title="Cylinders with warnings">⚠ Warnings</button>
+  <button class="pillbtn" id="f-exc" title="Cylinders in exception">● Exceptions</button>
+  <button class="ghost" id="f-clear">Clear</button>
+  <div class="count" id="count">Showing <b>34</b> cylinders</div>
+</div>
+
+<div class="kpis">
+  <div class="kpi"><div class="lbl">Ohio GT load</div><div class="val">78<small>%</small></div><div class="sub">12 cylinders · <b>2 gaps</b></div></div>
+  <div class="kpi"><div class="lbl">Daetwyler load</div><div class="val">54<small>%</small></div><div class="sub">6 cylinders · <b>4 gaps</b></div></div>
+  <div class="kpi k-amber"><div class="lbl">Next free slot</div><div class="val">Ohio GT</div><div class="sub">in <b>2h 15m</b> (cyl 13)</div></div>
+  <div class="kpi k-red"><div class="lbl">Exceptions</div><div class="val">2</div><div class="sub">wallpaper cyl · label white</div></div>
+  <div class="kpi k-green"><div class="lbl">Completed today</div><div class="val">14</div><div class="sub">cylinders engraved</div></div>
+  <div class="kpi"><div class="lbl">Queue depth</div><div class="val">8</div><div class="sub">cylinders waiting for RIP</div></div>
+</div>
+
+<div class="tlhead">
+  <h2>Machine lanes</h2>
+  <div class="tlcontrols">
+    <label>Zoom <input type="range" id="zoom" min="1" max="8" value="3" step="1"><span class="zoomv" id="zoomv">3×</span></label>
+    <label><input type="checkbox" id="showNow" checked> Now line</label>
+    <button class="ghost" id="btnExc">Exceptions (2)</button>
+  </div>
+</div>
+
+<div class="timeline-wrap" id="timeline"></div>
+
+<!-- DRAWER -->
+<div class="drawer-backdrop" id="backdrop"></div>
+<div class="drawer" id="drawer">
+  <div class="drawer-header">
+    <h3 id="dwTitle">Cylinder detail</h3>
+    <button class="drawer-close" id="dwClose" aria-label="Close">✕</button>
+  </div>
+  <div class="drawer-body" id="dwBody"></div>
+  <div class="drawer-actions">
+    <button class="pri" id="dwApprove">Approve &amp; release</button>
+    <button class="sec" id="dwCompare">Compare vs manual</button>
+    <button class="dan" id="dwHold">Hold / Exception</button>
+  </div>
+</div>
+
+<!-- EXCEPTIONS PANEL -->
+<div class="exc-panel" id="excPanel">
+  <div class="exc-header">
+    <h4>Exceptions <span class="cnt" id="excCnt">2</span></h4>
+    <button class="exc-close" id="excClose">✕</button>
+  </div>
+  <div class="exc-body" id="excBody"></div>
+</div>
+
+<script>
+/* ================= DATA ================= */
+const MACHINES = [
+  {id:"ohio", name:"Ohio GT", type:"ohio", maxCyl:1300, maxDia:450, maxLen:1200, speed:"fast", rip:["RIP_500","RIP_1000"]},
+  {id:"daet", name:"Daetwyler GS 2215", type:"daet", maxCyl:1300, maxDia:600, maxLen:1500, speed:"med", rip:["RIP_1000","RIP_2000"]}
+];
+
+const CYLS = [
+  // Ohio GT
+  {id:"OH-01", mach:"ohio", job:"KG2627070276", jobName:"TAJ ATTA 5KG", cust:"Printen Enterprise", colour:"K", lpi:60, depth:35, cell:"Quad", angle:45, channel:"Open", start:0, dur:85, status:"DONE", warn:false, progress:100},
+  {id:"OH-02", mach:"ohio", job:"KG2627070276", jobName:"TAJ ATTA 5KG", cust:"Printen Enterprise", colour:"C", lpi:60, depth:35, cell:"Quad", angle:45, channel:"Open", start:0, dur:85, status:"DONE", warn:false, progress:100},
+  {id:"OH-03", mach:"ohio", job:"KG2627070276", jobName:"TAJ ATTA 5KG", cust:"Printen Enterprise", colour:"M", lpi:60, depth:35, cell:"Quad", angle:45, channel:"Open", start:0, dur:85, status:"RUNNING", warn:["ruling defaulted 60"], progress:45},
+  {id:"OH-04", mach:"ohio", job:"KG2627070276", jobName:"TAJ ATTA 5KG", cust:"Printen Enterprise", colour:"Y", lpi:60, depth:35, cell:"Quad", angle:45, channel:"Open", start:0, dur:85, status:"WAITING", warn:["ruling defaulted 60"], progress:0},
+  {id:"OH-05", mach:"ohio", job:"KG2627099001", jobName:"DEMO 9 COLOR", cust:"—", colour:"K", lpi:90, depth:32, cell:"Quad", angle:45, channel:"Open", start:120, dur:110, status:"RUNNING", warn:["Pantone mapped"], progress:20},
+  {id:"OH-06", mach:"ohio", job:"KG2627099001", jobName:"DEMO 9 COLOR", cust:"—", colour:"C", lpi:90, depth:32, cell:"Quad", angle:45, channel:"Open", start:120, dur:110, status:"WAITING", warn:["Pantone mapped"], progress:0},
+  {id:"OH-07", mach:"ohio", job:"KG2627099001", jobName:"DEMO 9 COLOR", cust:"—", colour:"M", lpi:90, depth:32, cell:"Quad", angle:45, channel:"Open", start:120, dur:110, status:"WAITING", warn:["Pantone mapped"], progress:0},
+  {id:"OH-08", mach:"ohio", job:"KG2627099001", jobName:"DEMO 9 COLOR", cust:"—", colour:"Y", lpi:90, depth:32, cell:"Quad", angle:45, channel:"Open", start:120, dur:110, status:"WAITING", warn:["Pantone mapped"], progress:0},
+  {id:"OH-09", mach:"ohio", job:"KG2628001188", jobName:"LABEL COSMETIC", cust:"Uflex", colour:"K", lpi:100, depth:30, cell:"Quad", angle:37.5, channel:"Open", start:280, dur:120, status:"WAITING", warn:false, progress:0},
+  {id:"OH-10", mach:"ohio", job:"KG2628001188", jobName:"LABEL COSMETIC", cust:"Uflex", colour:"C", lpi:100, depth:30, cell:"Quad", angle:37.5, channel:"Open", start:280, dur:120, status:"WAITING", warn:false, progress:0},
+  {id:"OH-11", mach:"ohio", job:"KG2628001188", jobName:"LABEL COSMETIC", cust:"Uflex", colour:"M", lpi:100, depth:30, cell:"Quad", angle:37.5, channel:"Open", start:280, dur:120, status:"WAITING", warn:false, progress:0},
+  {id:"OH-12", mach:"ohio", job:"KG2628001188", jobName:"LABEL COSMETIC", cust:"Uflex", colour:"Y", lpi:100, depth:30, cell:"Quad", angle:37.5, channel:"Open", start:280, dur:120, status:"WAITING", warn:false, progress:0},
+  {id:"OH-13", mach:"ohio", job:"KG2628001188", jobName:"LABEL COSMETIC", cust:"Uflex", colour:"W", lpi:100, depth:30, cell:"Quad", angle:37.5, channel:"Open", start:280, dur:120, status:"EXCEPTION", warn:["white choke on PET"], progress:0},
+
+  // Daetwyler
+  {id:"DA-01", mach:"daet", job:"KG2628001122", jobName:"SUNMICA OAK WOOD", cust:"Merino", colour:"P485", lpi:180, depth:22, cell:"Hex", angle:30, channel:"Hex", start:30, dur:140, status:"RUNNING", warn:["verify CellMaster"], progress:40},
+  {id:"DA-02", mach:"daet", job:"KG2628001122", jobName:"SUNMICA OAK WOOD", cust:"Merino", colour:"K", lpi:180, depth:22, cell:"Hex", angle:30, channel:"Hex", start:30, dur:140, status:"WAITING", warn:["verify CellMaster"], progress:0},
+  {id:"DA-03", mach:"daet", job:"KG2628001122", jobName:"SUNMICA OAK WOOD", cust:"Merino", colour:"VARN", lpi:180, depth:22, cell:"Hex", angle:30, channel:"Hex", start:30, dur:140, status:"WAITING", warn:["verify CellMaster"], progress:0},
+  {id:"DA-04", mach:"daet", job:"KG2628001145", jobName:"WALLPAPER DAMASK", cust:"Asian Paints", colour:"K", lpi:120, depth:26, cell:"Hybrid", angle:40, channel:"Hybrid", start:200, dur:160, status:"WAITING", warn:["client reject P485"], progress:0},
+  {id:"DA-05", mach:"daet", job:"KG2628001145", jobName:"WALLPAPER DAMASK", cust:"Asian Paints", colour:"C", lpi:120, depth:26, cell:"Hybrid", angle:40, channel:"Hybrid", start:200, dur:160, status:"WAITING", warn:["client reject P485"], progress:0},
+  {id:"DA-06", mach:"daet", job:"KG2628001145", jobName:"WALLPAPER DAMASK", cust:"Asian Paints", colour:"M", lpi:120, depth:26, cell:"Hybrid", angle:40, channel:"Hybrid", start:200, dur:160, status:"WAITING", warn:["client reject P485"], progress:0},
+  {id:"DA-07", mach:"daet", job:"KG2628001145", jobName:"WALLPAPER DAMASK", cust:"Asian Paints", colour:"Y", lpi:120, depth:26, cell:"Hybrid", angle:40, channel:"Hybrid", start:200, dur:160, status:"WAITING", warn:["client reject P485"], progress:0},
+  {id:"DA-08", mach:"daet", job:"KG2628001145", jobName:"WALLPAPER DAMASK", cust:"Asian Paints", colour:"P485", lpi:120, depth:26, cell:"Hybrid", angle:40, channel:"Hybrid", start:200, dur:160, status:"EXCEPTION", warn:["client reject — too dark"], progress:0},
+  {id:"DA-09", mach:"daet", job:"KG2628001145", jobName:"WALLPAPER DAMASK", cust:"Asian Paints", colour:"VARN", lpi:120, depth:26, cell:"Hybrid", angle:40, channel:"Hybrid", start:200, dur:160, status:"WAITING", warn:["client reject P485"], progress:0},
+  {id:"DA-10", mach:"daet", job:"KG2628001233", jobName:"LAMINATE STONE", cust:"Merino", colour:"P485", lpi:160, depth:23, cell:"Elongated", angle:35, channel:"Elongated", start:400, dur:150, status:"DONE", warn:false, progress:100},
+  {id:"DA-11", mach:"daet", job:"KG2628001233", jobName:"LAMINATE STONE", cust:"Merino", colour:"K", lpi:160, depth:23, cell:"Elongated", angle:35, channel:"Elongated", start:400, dur:150, status:"DONE", warn:false, progress:100},
+  {id:"DA-12", mach:"daet", job:"KG2628001233", jobName:"LAMINATE STONE", cust:"Merino", colour:"C", lpi:160, depth:23, cell:"Elongated", angle:35, channel:"Elongated", start:400, dur:150, status:"DONE", warn:false, progress:100},
+  {id:"DA-13", mach:"daet", job:"KG2628001233", jobName:"LAMINATE STONE", cust:"Merino", colour:"VARN", lpi:160, depth:23, cell:"Elongated", angle:35, channel:"Elongated", start:400, dur:150, status:"DONE", warn:false, progress:100},
+];
+
+const NOW = 180; // current time in minutes from day start
+
+const COL_C = {K:"#2b3244",C:"#22d3ee",M:"#e879f9",Y:"#fde047",W:"#f1f5f9",P:"#a78bfa",V:"#f59e0b",P485:"#a78bfa"};
+
+/* ================= HELPERS ================= */
+const $ = (s,r=document)=>r.querySelector(s);
+const $$ = (s,r=document)=>[...r.querySelectorAll(s)];
+const esc = s => String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmtTime = m => { const h=Math.floor(m/60), mm=m%60; return `${String(h).padStart(2,"0")}:${String(mm).padStart(2,"0")}`; };
+const chip = (c)=> `<span class="cyl-colour" style="background:${COL_C[c]||"#444"};color:${["#fde047","#f1f5f9"].includes(COL_C[c])?"#000":"#fff"}">${c}</span>`;
+const statusLabel = s => ({RUNNING:"running",DONE:"done",WAITING:"waiting",EXCEPTION:"exception"}[s]||s);
+
+/* ================= STATE ================= */
+const state = { view:"tl", machine:"", status:"", warn:false, exc:false, zoom:3, showNow:true, search:"", selected:null };
+
+/* ================= FILTERED DATA ================= */
+function filtered(){
+  return CYLS.filter(c=>
+    (!state.machine || c.mach===state.machine) &&
+    (!state.status || c.status===state.status) &&
+    (!state.warn || (c.warn&&c.warn.length)) &&
+    (!state.exc || c.status==="EXCEPTION") &&
+    (!state.search || haystack(c).includes(state.search))
+  );
+}
+function haystack(c){
+  return [c.id,c.job,c.jobName,c.cust,c.colour,c.mach,c.lpi,c.cell,c.status].join(" ").toLowerCase();
+}
+
+/* ================= RENDER TIMELINE ================= */
+function renderTimeline(){
+  const wrap = $("#timeline"); wrap.innerHTML="";
+  const pxPerMin = state.zoom * 1.2; // base scale
+
+  MACHINES.forEach((m,mi)=>{
+    const mc = filtered().filter(c=>c.mach===m.id);
+    const lane = document.createElement("div");
+    lane.className="machine-lane";
+    lane.dataset.mach = m.id;
+
+    // header
+    const loadPct = Math.round(mc.reduce((s,c)=>s+c.dur,0) / (500/pxPerMin) * 100);
+    const nextFree = mc.filter(c=>c.status!=="DONE").sort((a,b)=>a.start+a.dur - (b.start+b.dur))[0];
+    lane.innerHTML = `
+      <div class="machine-header">
+        <div class="icon ${m.type==="ohio"?"ohio":"daet"}">${m.type==="ohio"?"OH":"DW"}</div>
+        <div class="info">
+          <div class="name">${esc(m.name)}</div>
+          <div class="meta">
+            <span class="tag">max Ø ${m.maxDia}mm</span>
+            <span class="tag">max L ${m.maxLen}mm</span>
+            <span class="tag">${m.speed}</span>
+            <span class="tag">${m.rip.join(" · ")}</span>
+          </div>
+        </div>
+        <div class="load">${loadPct}%<span>util</span></div>
+      </div>
+      <div class="lane-body" id="body-${m.id}">
+        <div class="time-canvas" id="canvas-${m.id}"></div>
+      </div>`;
+    wrap.appendChild(lane);
+
+    const body = $(`#body-${m.id}`);
+    const canvas = $(`#canvas-${m.id}`);
+    const totalMins = 500; // visible window
+    const totalPx = totalMins * pxPerMin;
+
+    // time grid
+    for(let t=0;t<=totalMins;t+=30){
+      const x = t * pxPerMin;
+      const line = document.createElement("div");
+      line.className = "gridline " + (t%60===0?"major":"");
+      line.style.left = x+"px";
+      canvas.appendChild(line);
+    }
+    // now line
+    if(state.showNow){
+      const nl = document.createElement("div");
+      nl.className="gridline nowline";
+      nl.style.left = (NOW*pxPerMin)+"px";
+      canvas.appendChild(nl);
+    }
+
+    // cylinders
+    mc.forEach(c=>{
+      const x = c.start * pxPerMin;
+      const w = c.dur * pxPerMin;
+      const el = document.createElement("div");
+      el.className = `cylinder ${c.status==="EXCEPTION"?"exception":""}`;
+      el.style.left = x+"px";
+      el.style.width = w+"px";
+      el.dataset.cyl = c.id;
+      el.tabIndex = 0;
+      const warn = c.warn && c.warn.length ? `<span class="warn">⚠ ${c.warn.length}</span>` : "";
+      el.innerHTML = `
+        <div class="cyl-top">
+          <span class="cyl-id">${esc(c.id)}</span>
+          ${chip(c.colour)}
+          <span class="cyl-status ${statusLabel(c.status)}">${c.status}</span>
+        </div>
+        <div class="cyl-mid">
+          <div class="cyl-job" title="${esc(c.jobName)}">${esc(c.jobName)}</div>
+          <div class="cyl-cust">${esc(c.cust)}</div>
+          <div class="cyl-progress ${c.status==="DONE"?"done":c.status==="EXCEPTION"?"exception":""}"><span style="width:${c.progress}%"></span></div>
+        </div>
+        <div class="cyl-bot">
+          <span class="lpi">${c.lpi} LPI</span>
+          <span class="depth">${c.depth} µm</span>
+          <span class="cell">${esc(c.cell)}</span>
+          ${warn}
+        </div>`;
+      el.onclick = ()=>openDrawer(c);
+      el.onkeydown = e=>{ if(e.key==="Enter"||e.key===" ") openDrawer(c); };
+      body.appendChild(el);
+    });
+
+    body.style.minWidth = totalPx + "px";
+  });
+
+  updateCount();
+}
+
+function updateCount(){
+  const n = filtered().length;
+  const total = CYLS.length;
+  const f = state.machine||state.status||state.warn||state.exc||state.search;
+  $("#count").innerHTML = f
+    ? `Showing <b>${n}</b> of ${total} cylinders · <span style="color:#fbbf24">filtered</span>`
+    : `Showing <b>${n}</b> of ${total} cylinders`;
+}
+
+/* ================= DRAWER ================= */
+function openDrawer(c){
+  state.selected = c;
+  const m = MACHINES.find(x=>x.id===c.mach);
+  const end = c.start + c.dur;
+  $("#dwTitle").textContent = `${c.id}  ·  ${c.jobName}  ·  ${c.colour}`;
+  $("#dwBody").innerHTML = `
+    <div class="drawer-section">
+      <h4>Identification</h4>
+      <div class="drawer-grid">
+        <div class="item"><div class="k">Cylinder ID</div><div class="v mono">${esc(c.id)}</div></div>
+        <div class="item"><div class="k">Machine</div><div class="v">${esc(m.name)}</div></div>
+        <div class="item"><div class="k">Job number</div><div class="v mono">${esc(c.job)}</div></div>
+        <div class="item"><div class="k">Job name</div><div class="v">${esc(c.jobName)}</div></div>
+        <div class="item"><div class="k">Customer</div><div class="v">${esc(c.cust)}</div></div>
+        <div class="item"><div class="k">Colour / Ink</div><div class="v">${chip(c.colour)} ${esc(c.colour)}</div></div>
+        <div class="item"><div class="k">Status</div><div class="v"><span class="tag t-${c.status==="EXCEPTION"?"red":c.status==="DONE"?"grn":c.status==="RUNNING"?"cy":"amb"}">${c.status}</span></div></div>
+        <div class="item"><div class="k">Progress</div><div class="v">${c.progress}%</div></div>
+      </div>
+    </div>
+    <div class="drawer-section">
+      <h4>Schedule</h4>
+      <div class="drawer-grid">
+        <div class="item"><div class="k">Start</div><div class="v">${fmtTime(c.start)} (day)</div></div>
+        <div class="item"><div class="k">Duration</div><div class="v">${c.dur} min</div></div>
+        <div class="item"><div class="k">End</div><div class="v">${fmtTime(end)}</div></div>
+        <div class="item"><div class="k">Now</div><div class="v">${fmtTime(NOW)} <span style="color:${c.start>NOW?"#fbbf24":c.start+c.dur<NOW?"#4ade80":"#22d3ee"}">${c.start>NOW?"queued":c.start+c.dur<NOW?"done":"running"}</span></div></div>
+      </div>
+    </div>
+    <div class="drawer-section">
+      <h4>Engraving parameters</h4>
+      <div class="drawer-grid">
+        <div class="item"><div class="k">Screen ruling</div><div class="v">${c.lpi} LPI</div></div>
+        <div class="item"><div class="k">Cell depth</div><div class="v">${c.depth} µm</div></div>
+        <div class="item"><div class="k">Cell geometry</div><div class="v">${esc(c.cell)}</div></div>
+        <div class="item"><div class="k">Cell angle</div><div class="v">${c.angle}°</div></div>
+        <div class="item"><div class="k">Channel type</div><div class="v">${esc(c.channel)}</div></div>
+      </div>
+    </div>
+    ${c.warn&&c.warn.length?`
+    <div class="drawer-section">
+      <h4>Warnings <span class="cnt">${c.warn.length}</span></h4>
+      <div class="drawer-grid">
+        <div class="item full">${c.warn.map(w=>`<div class="warnbox" style="margin:4px 0;padding:6px 8px;background:#221902;border:1px solid #5c420a;border-radius:6px;color:#fcd34d;font-size:11px">⚠ ${esc(w)}</div>`).join("")}</div>
+      </div>
+    </div>`:""}
+    <div class="drawer-section">
+      <h4>Stage timeline <span class="cnt">${10} stages</span></h4>
+      <div class="drawer-timeline">
+        ${[
+          ["INTAKE","done","Job card received","06:00"],
+          ["PARSE","done","4 colours parsed","06:01"],
+          ["JOB_CREATED","done","AE job + XMLs","06:01"],
+          ["WAIT_ART","done","Artwork received","06:15"],
+          ["PREFLIGHT","done","300 dpi CMYK","06:20"],
+          ["PHOTOSHOP","done","12 images","06:25"],
+          ["ARTPRO_CLEANUP","done","Bleed/regmarks","06:28"],
+          ["ARTPRO_INKMAP","done","K C M Y locked","06:29"],
+          ["ARTPRO_TRAP",c.status==="DONE"?"done":c.status==="RUNNING"?"run":c.status==="EXCEPTION"?"exception":"pending","Trap 0.20mm, choke 0.00","06:30"],
+          ["ART_EYEMARK","pending","Eye mark centre","—"],
+        ].map(([k,st,note,time])=>`<div class="dt-row ${st}">
+          <div class="rail"><span class="dt-dot"></span></div>
+          <div><div class="st">${k}</div><div class="nt">${note}</div></div>
+          <div class="tm">${time}</div>
+        </div>`).join("")}
+      </div>
+    </div>
+  `;
+  $("#drawer").classList.add("open");
+  $("#backdrop").classList.add("show");
+}
+
+function closeDrawer(){
+  $("#drawer").classList.remove("open");
+  $("#backdrop").classList.remove("show");
+  state.selected = null;
+}
+
+/* ================= EXCEPTIONS PANEL ================= */
+function renderExceptions(){
+  const exc = CYLS.filter(c=>c.status==="EXCEPTION");
+  $("#excCnt").textContent = exc.length;
+  $("#excBody").innerHTML = exc.map(c=>`
+    <div class="exc-row">
+      <div class="job">${esc(c.id)} · ${esc(c.colour)}</div>
+      <div class="reason">${esc(c.jobName)} — ${c.warn?c.warn[0]:"exception"}</div>
+      <div class="age">${c.mach==="ohio"?"OH":"DW"} · ${c.lpi}LPI</div>
+      <div class="act"><span class="tag t-amb">Review</span></div>
+    </div>`).join("");
+}
+
+/* ================= SEARCH ================= */
+function renderResults(){
+  const q = state.search.trim();
+  const res = $("#res");
+  if(!q){ res.hidden=true; return; }
+  const found = CYLS.filter(c=>haystack(c).includes(q.toLowerCase())).slice(0,8);
+  res.hidden=false;
+  res.innerHTML = `
+    <div class="rhead">${found.length} cylinder${found.length!==1?"s":""} found</div>
+    ${found.map(c=>`<button class="rrow" data-cyl="${c.id}"><span class="rno">${esc(c.id)}</span><span class="rn"><b>${esc(c.jobName)}</b><span>${esc(c.cust)} · ${c.colour} · ${c.lpi}LPI</span></span><span class="tag t-${c.status==="EXCEPTION"?"red":c.status==="DONE"?"grn":"cy"}">${c.status}</span></button>`).join("")}
+    <div class="rfoot"><span><kbd>↑↓</kbd> nav</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></div>`;
+  $$(".rrow",res).forEach(b=>b.onclick=()=>{ openDrawer(CYLS.find(x=>x.id===b.dataset.cyl)); closeResults(); });
+}
+function closeResults(){ $("#res").hidden=true; }
+function setSearch(v){
+  state.search=v;
+  $("#q").value=v;
+  $("#searchbox").classList.toggle("has",!!v);
+  renderResults(); renderTimeline();
+}
+
+/* ================= WIRING ================= */
+$("#vbtn-tl").onclick=()=>setView("tl");
+$("#vbtn-list").onclick=()=>setView("list");
+$("#vbtn-board").onclick=()=>setView("board");
+
+function setView(v){
+  state.view=v;
+  $("#vbtn-tl").classList.toggle("on",v==="tl");
+  $("#vbtn-list").classList.toggle("on",v==="list");
+  $("#vbtn-board").classList.toggle("on",v==="board");
+  $("#timeline").hidden = v!=="tl";
+  // list/board views would be built similarly
+}
+
+$("#f-machine").onchange=e=>{ state.machine=e.target.value; renderTimeline(); };
+$("#f-status").onchange=e=>{ state.status=e.target.value; renderTimeline(); };
+$("#f-warn").onclick=e=>{ state.warn=!state.warn; e.target.classList.toggle("on",state.warn); renderTimeline(); };
+$("#f-exc").onclick=e=>{ state.exc=!state.exc; e.target.classList.toggle("on",state.exc); e.target.classList.toggle("red",state.exc); renderTimeline(); };
+$("#f-clear").onclick=()=>{ state.machine=state.status=state.warn=state.exc=state.search=""; $("#f-machine").value=""; $("#f-status").value=""; $("#f-warn").classList.remove("on"); $("#f-exc").classList.remove("on"); $("#q").value=""; $("#searchbox").classList.remove("has"); closeResults(); renderTimeline(); };
+
+$("#zoom").oninput=e=>{ state.zoom=parseInt(e.target.value); $("#zoomv").textContent=state.zoom+"×"; renderTimeline(); };
+$("#showNow").onchange=e=>{ state.showNow=e.target.checked; renderTimeline(); };
+
+$("#btnExc").onclick=()=>{ renderExceptions(); $("#excPanel").classList.add("open"); };
+$("#excClose").onclick=()=>$("#excPanel").classList.remove("open");
+
+$("#dwClose").onclick=closeDrawer;
+$("#backdrop").onclick=closeDrawer;
+document.addEventListener("keydown",e=>{ if(e.key==="Escape"){ closeDrawer(); closeResults(); $("#excPanel").classList.remove("open"); } });
+
+const qEL=$("#q");
+qEL.addEventListener("input",()=>{ setSearch(qEL.value); });
+qEL.addEventListener("focus",()=>{ if(state.search) renderResults(); });
+qEL.addEventListener("keydown",e=>{
+  if(e.key==="ArrowDown"||e.key==="ArrowUp"){ e.preventDefault(); }
+  else if(e.key==="Enter"){ const c=CYLS.find(x=>haystack(x).includes(state.search)); if(c) openDrawer(c); closeResults(); }
+  else if(e.key==="Escape"){ closeResults(); }
+});
+document.addEventListener("click",e=>{ if(!e.target.closest(".searchwrap")) closeResults(); });
+document.addEventListener("keydown",e=>{ if(e.key==="/" && document.activeElement!==qEL){ e.preventDefault(); qEL.focus(); qEL.select(); } });
+
+$("#clr").onclick=()=>{ setSearch(""); qEL.focus(); };
+
+setInterval(()=>{ const d=new Date(); $("#clock").textContent=[d.getHours(),d.getMinutes(),d.getSeconds()].map(n=>String(n).padStart(2,"0")).join(":"); },1000);
+
+/* ================= INIT ================= */
+renderTimeline();
+renderExceptions();
+</script>
+</body>
+</html>

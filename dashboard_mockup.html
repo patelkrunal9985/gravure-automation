@@ -1,0 +1,1205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gravure Automation — Job Control</title>
+<style>
+*{box-sizing:border-box}
+:root{
+  --bg:#070b14; --panel:#0e1626; --panel2:#121c2f; --panel3:#16223a;
+  --line:#1d2a42; --line2:#2a3a58; --line3:#354a6e;
+  --tx:#e8eefb; --mut:#8194b4; --dim:#5b6d8c; --dim2:#4a5b76;
+  --cyan:#22d3ee; --green:#22c55e; --amber:#f59e0b; --red:#f43f5e;
+  --violet:#a78bfa; --blue:#3b82f6; --orange:#fb923c;
+  --r:14px; --r2:10px;
+  --mono:"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
+  --shadow:0 4px 24px -8px #000, 0 0 0 1px rgba(255,255,255,.02) inset;
+  --shadow-lg:0 20px 60px -20px #000, 0 0 0 1px rgba(255,255,255,.02) inset;
+}
+html,body{margin:0}
+body{
+  font:14px/1.5 "Segoe UI",system-ui,-apple-system,Inter,sans-serif;
+  color:var(--tx);
+  background:
+    radial-gradient(1000px 500px at 8% -8%, #0d1a30 0%, transparent 55%),
+    radial-gradient(800px 400px at 95% 0%, #101b2e 0%, transparent 50%),
+    var(--bg);
+  min-height:100vh;-webkit-font-smoothing:antialiased;
+}
+::selection{background:#1e3a5f}
+mark{background:#1b4a5c;color:#a5f3fc;border-radius:2px;padding:0 2px}
+a{color:#7dd3fc;text-decoration:none}
+a:hover{text-decoration:underline}
+
+/* ---------- mock banner ---------- */
+.mockbar{
+  background:linear-gradient(90deg,#3a2a05,#4a3406);
+  border-bottom:1px solid #6b4d0a;color:#fbd38d;font-size:11px;
+  letter-spacing:.05em;text-transform:uppercase;padding:6px 18px;
+  display:flex;gap:10px;align-items:center;font-weight:600;
+}
+.mockbar b{color:#fde68a}
+
+/* ---------- top bar ---------- */
+.topbar{
+  position:sticky;top:0;z-index:60;display:flex;align-items:center;gap:14px;
+  padding:10px 16px;background:rgba(9,14,25,.92);backdrop-filter:blur(16px);
+  border-bottom:1px solid var(--line);
+}
+.brand{display:flex;align-items:center;gap:10px;min-width:0;flex:none}
+.logo{
+  width:36px;height:36px;border-radius:10px;flex:none;
+  background:linear-gradient(145deg,#1e3a5f,#0b1524);border:1px solid #2c446b;
+  display:grid;place-items:center;font-weight:800;letter-spacing:.5px;color:#9fd7ff;font-size:12px;
+}
+.brand h1{font-size:14px;margin:0;font-weight:650;letter-spacing:.1px;white-space:nowrap}
+.brand p{margin:1px 0 0;font-size:10.5px;color:var(--dim);white-space:nowrap}
+.badges{display:flex;gap:5px;flex-wrap:wrap;margin-left:4px}
+.badge{
+  display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;
+  font-size:10px;font-weight:700;border:1px solid var(--line2);background:#0b1322;
+  color:var(--mut);letter-spacing:.04em;white-space:nowrap;
+}
+.badge.mode{border-color:#1d4b57;background:#05242d;color:#67e8f9}
+.badge.kill{border-color:#5c1b2b;background:#250a11;color:#fb7185}
+.badge.gate{border-color:#2d2a55;background:#131228;color:#c4b5fd}
+.spacer{flex:1}
+
+/* ---------- BIG SEARCH ---------- */
+.searchwrap{position:relative;flex:1;max-width:640px;min-width:280px}
+.search{
+  display:flex;align-items:center;gap:10px;
+  background:#0a1324;border:1px solid #24365a;border-radius:12px;
+  padding:0 14px;height:46px;transition:border-color .15s,box-shadow .15s,background .15s;
+}
+.search:focus-within{border-color:#1a7f8f;box-shadow:0 0 0 3px rgba(34,211,238,.12);background:#0c182a}
+.search svg{flex:none;opacity:.55}
+.search input{
+  flex:1;background:none;border:0;outline:0;color:var(--tx);
+  font:15px inherit;min-width:0;
+}
+.search input::placeholder{color:#63769a}
+.search .clr{
+  display:none;border:0;background:#1a2942;color:#9fb6d6;border-radius:7px;
+  width:26px;height:26px;cursor:pointer;font-size:13px;line-height:1;flex:none;
+}
+.search.has .clr{display:block}
+.search.has kbd{display:none}
+.search kbd{
+  font:10px var(--mono);border:1px solid var(--line2);border-radius:5px;
+  padding:1px 6px;color:#7286a8;background:#0e1728;flex:none;
+}
+
+.results{
+  position:absolute;top:52px;left:0;right:0;z-index:80;
+  background:#0b1526;border:1px solid #26375a;border-radius:12px;
+  box-shadow:var(--shadow-lg);overflow:hidden;
+}
+.rhead{
+  padding:8px 12px;font-size:10px;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--dim);font-weight:700;border-bottom:1px solid #16233b;
+  display:flex;align-items:center;gap:8px;
+}
+.rhead .x{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:600;color:#63769a}
+.rrow{
+  width:100%;text-align:left;background:none;border:0;cursor:pointer;font:inherit;color:inherit;
+  display:grid;grid-template-columns:138px 1fr auto;gap:10px;align-items:center;
+  padding:10px 12px;border-bottom:1px solid #111c30;
+}
+.rrow:hover,.rrow.sel{background:#12233c}
+.rrow .rno{font:600 11px var(--mono);color:#bfe3ff;white-space:nowrap}
+.rrow .rn{min-width:0}
+.rrow .rn b{display:block;font-size:12px;font-weight:600;color:#e2ebfa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rrow .rn span{display:block;font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rfoot{
+  padding:7px 12px;font-size:10px;color:#63769a;display:flex;gap:10px;
+  align-items:center;background:#0a1322;
+}
+.rfoot kbd{
+  font:9px var(--mono);border:1px solid #24365a;border-radius:4px;
+  padding:0 4px;color:#8fa7c9;background:#101c30;
+}
+.empty-res{padding:16px 12px;font-size:12px;color:var(--mut);line-height:1.7}
+.empty-res b{color:#fbbf24}
+.sugg{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
+.sugg button{
+  font:11px inherit;background:#12203a;border:1px solid #27395c;color:#a9c4e6;
+  padding:3px 8px;border-radius:6px;cursor:pointer;
+}
+.sugg button:hover{background:#17294a;border-color:#35507d}
+
+.clock{text-align:right;font-variant-numeric:tabular-nums;flex:none}
+.clock b{display:block;font:600 14px var(--mono);letter-spacing:.5px}
+.clock span{font-size:10px;color:var(--dim)}
+.avatar{
+  width:32px;height:32px;border-radius:9px;display:grid;place-items:center;flex:none;
+  background:linear-gradient(145deg,#243b5e,#122033);border:1px solid #2c446b;
+  font-size:11px;font-weight:700;color:#bfe3ff;
+}
+
+/* ---------- tabs ---------- */
+.tabs{
+  display:flex;gap:1px;padding:0 16px;border-bottom:1px solid var(--line);
+  background:rgba(9,14,25,.7);position:sticky;top:66px;z-index:40;
+  overflow-x:auto;scrollbar-width:none;
+}
+.tabs::-webkit-scrollbar{display:none}
+.tab{
+  appearance:none;background:none;border:0;cursor:pointer;color:var(--mut);
+  font:inherit;font-weight:600;font-size:12.5px;padding:10px 12px;
+  border-bottom:2px solid transparent;white-space:nowrap;
+  display:flex;align-items:center;gap:6px;
+}
+.tab:hover{color:#cfe0ff}
+.tab.on{color:#7dd3fc;border-bottom-color:var(--cyan)}
+.tab .n{font:10px var(--mono);background:#1a2942;color:#a9c4e6;padding:1px 6px;border-radius:6px}
+.tab.on .n{background:#0b3b46;color:#67e8f9}
+.tab .n.red{background:#3a0b16;color:#fb7185}
+
+/* ---------- layout ---------- */
+main{padding:14px 16px 40px;max-width:1900px;margin:0 auto}
+.view[hidden]{display:none}
+
+/* ---------- KPI strip ---------- */
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin-bottom:12px}
+.kpi{
+  background:linear-gradient(180deg,rgba(18,28,47,.9),rgba(12,19,33,.9));
+  border:1px solid var(--line);border-radius:var(--r);padding:11px 13px;position:relative;overflow:hidden;
+}
+.kpi::after{
+  content:"";position:absolute;inset:0 0 auto 0;height:2px;
+  background:linear-gradient(90deg,var(--cyan),transparent);opacity:.5;
+}
+.kpi.k-green::after{background:linear-gradient(90deg,var(--green),transparent)}
+.kpi.k-amber::after{background:linear-gradient(90deg,var(--amber),transparent)}
+.kpi.k-red::after{background:linear-gradient(90deg,var(--red),transparent)}
+.kpi.k-violet::after{background:linear-gradient(90deg,var(--violet),transparent)}
+.kpi .lbl{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);font-weight:650}
+.kpi .val{font-size:24px;font-weight:700;letter-spacing:-.5px;margin-top:2px;font-variant-numeric:tabular-nums}
+.kpi .val small{font-size:11px;font-weight:600;color:var(--mut);letter-spacing:0;margin-left:3px}
+.kpi .sub{font-size:10.5px;color:var(--dim);margin-top:2px}
+.kpi .sub b{color:#9fb6d6;font-weight:600}
+.spark{position:absolute;right:10px;bottom:8px;width:70px;height:22px;opacity:.85}
+
+/* ---------- filter bar ---------- */
+.filterbar{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  background:rgba(14,22,38,.72);border:1px solid var(--line);border-radius:12px;
+  padding:9px 10px;margin-bottom:12px;
+}
+.filterbar .seg{display:flex;background:#0a1322;border:1px solid var(--line2);border-radius:9px;padding:2px}
+.filterbar .seg button{
+  font:600 11.5px inherit;border:0;background:none;color:var(--mut);
+  padding:5px 10px;border-radius:7px;cursor:pointer;display:flex;align-items:center;gap:5px;
+}
+.filterbar .seg button.on{background:#16243c;color:#93e8fc;box-shadow:0 1px 0 #000 inset}
+.filterbar .pillbtn{
+  font:600 11.5px inherit;background:#0a1322;border:1px solid var(--line2);color:#9fb6d6;
+  padding:5px 10px;border-radius:8px;cursor:pointer;display:flex;align-items:center;gap:6px;
+}
+.filterbar .pillbtn:hover{border-color:#35507d;color:#cfe0ff}
+.filterbar .pillbtn.on{background:#3a2a05;border-color:#6b4d0a;color:#fbbf24}
+.filterbar .pillbtn.on.red{background:#2a0812;border-color:#5c1b2b;color:#fb7185}
+.filterbar .fld{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--dim);font-weight:600}
+.filterbar .fld select{
+  font:12px inherit;background:#0a1322;border:1px solid var(--line2);color:#cfe0ff;
+  border-radius:8px;padding:5px 9px;outline:none;cursor:pointer;max-width:180px;
+}
+.filterbar .fld select:focus{border-color:#1a7f8f}
+.filterbar .ghost{
+  font:600 11.5px inherit;background:none;border:1px solid transparent;color:#63769a;
+  padding:5px 9px;border-radius:8px;cursor:pointer;
+}
+.filterbar .ghost:hover{color:#cfe0ff;border-color:var(--line2)}
+.filterbar .count{margin-left:auto;font-size:11px;color:var(--dim)}
+.filterbar .count b{color:#cfe0ff;font-weight:650}
+
+/* ---------- BOARD ---------- */
+.boardwrap{display:flex;flex-direction:column;gap:12px}
+.boardhead{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.h2{font-size:11.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:#a9bcd8}
+.legend{display:flex;gap:14px;margin-left:auto;font-size:10.5px;color:var(--dim);flex-wrap:wrap}
+.legend i{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:5px}
+
+.board{
+  display:grid;grid-auto-flow:column;grid-auto-columns:290px;
+  gap:12px;overflow-x:auto;padding-bottom:10px;
+}
+.col{
+  background:rgba(14,22,38,.72);border:1px solid var(--line);
+  border-radius:var(--r);display:flex;flex-direction:column;min-height:160px;
+}
+.col h3{
+  margin:0;padding:10px 12px;font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;
+  color:#9fb6d6;font-weight:700;border-bottom:1px solid var(--line);
+  display:flex;align-items:center;gap:8px;
+}
+.col h3 .c{margin-left:auto;font:10px var(--mono);background:#16223a;border:1px solid var(--line2);color:#a9c4e6;padding:1px 7px;border-radius:7px}
+.colbody{padding:9px;display:flex;flex-direction:column;gap:9px;max-height:58vh;overflow:auto}
+.colbody::-webkit-scrollbar{width:8px}
+.colbody::-webkit-scrollbar-thumb{background:#1c2a44;border-radius:8px}
+.colbody .none{font-size:10.5px;color:#4e5f7c;text-align:center;padding:14px 4px}
+
+.job{
+  text-align:left;width:100%;cursor:pointer;font:inherit;color:inherit;
+  background:linear-gradient(180deg,#131e33,#0d1729);border:1px solid #22314e;
+  border-left:4px solid var(--blue);border-radius:12px;padding:11px 12px;
+  transition:transform .12s,border-color .12s,box-shadow .12s;
+}
+.job:hover{transform:translateY(-2px);border-color:#35507d;box-shadow:0 12px 28px -14px #000}
+.job:focus-visible{outline:2px solid #22d3ee;outline-offset:2px}
+.job.s-run{border-left-color:var(--cyan)}
+.job.s-fail{border-left-color:var(--red);background:linear-gradient(180deg,#22101a,#140a11)}
+.job.s-done{border-left-color:var(--green)}
+.job.s-wait{border-left-color:#3b4f75}
+
+.jhead{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.jno{font:600 11px var(--mono);letter-spacing:.2px;color:#cfe2fb}
+.pill{
+  margin-left:auto;font-size:9px;font-weight:750;letter-spacing:.06em;
+  padding:2px 7px;border-radius:6px;text-transform:uppercase;white-space:nowrap;border:1px solid transparent;
+}
+.p-run{background:#062c35;color:#67e8f9;border-color:#0e4b58}
+.p-done{background:#052e16;color:#4ade80;border-color:#14532d}
+.p-fail{background:#2a0812;color:#fb7185;border-color:#5c1b2b}
+.p-wait{background:#0d1729;color:#8194b4;border-color:#233250}
+.p-warn{background:#2a1d02;color:#fbbf24;border-color:#5c420a}
+
+.jname{font-size:12px;font-weight:600;color:#dbe7f8;margin:0 0 6px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chips{display:flex;gap:3px;margin-bottom:7px;flex-wrap:wrap}
+.chip{
+  width:16px;height:16px;border-radius:5px;display:grid;place-items:center;
+  font:700 8px var(--mono);color:#000;border:1px solid rgba(255,255,255,.25);
+}
+.c-K{background:#2b3244;color:#dfe7f5}
+.c-C{background:#22d3ee}
+.c-M{background:#e879f9;color:#2a0033}
+.c-Y{background:#fde047}
+.c-W{background:#f1f5f9}
+.c-P{background:#a78bfa}
+.c-V{background:#f59e0b;color:#2a1a00}
+
+.jmeta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;font-size:10.5px}
+.jmeta .m{border:1px solid #2a3a58;background:#0d1729;padding:2px 7px;border-radius:6px;color:#9fb6d6;font:10px var(--mono);font-weight:600}
+.jmeta .r{color:var(--dim)}
+.jmeta .r b{color:#8fa7c9;font-weight:600}
+.jmeta .lpi{color:#7dd3fc;font-weight:700}
+.jmeta .warn{color:#fbbf24;font-weight:600}
+
+.bar{height:4px;border-radius:99px;background:#16223a;overflow:hidden;margin:6px 0 4px}
+.bar span{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#0e7490,#22d3ee)}
+.s-done .bar span{background:linear-gradient(90deg,#15803d,#4ade80)}
+.s-fail .bar span{background:linear-gradient(90deg,#9f1239,#fb7185)}
+
+.jfoot{display:flex;align-items:center;gap:8px;font-size:10px;color:var(--dim)}
+.jfoot .w{margin-left:auto;color:#fbbf24;font-weight:600}
+.jnext{font-size:10px;color:#5f7ca4;margin-top:4px;border-top:1px dashed #1b2942;padding-top:4px;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jnext b{color:#8fb3d9;font-weight:600}
+
+/* ---------- LIST ---------- */
+.listwrap{background:rgba(14,22,38,.78);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.tbl{width:100%;border-collapse:collapse;font-size:12px}
+.tbl th{
+  text-align:left;font-size:9.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);
+  font-weight:700;padding:9px 12px;border-bottom:1px solid var(--line);background:#0b1423;
+  white-space:nowrap;user-select:none;
+}
+#list th{cursor:pointer}
+#list th:hover{color:#cfe0ff}
+.tbl th .ar{opacity:.35;font-size:8px;margin-left:3px}
+.tbl th.on{color:#7dd3fc}
+.tbl th.on .ar{opacity:1}
+.tbl td{padding:9px 12px;border-bottom:1px solid #111c30;color:#c3d4ea;vertical-align:middle}
+.tbl tbody tr{cursor:pointer}
+.tbl tbody tr:hover td{background:#0f1a2c}
+.tbl td.mono{font-family:var(--mono);font-size:11px;color:#bfe3ff;white-space:nowrap}
+.tbl td.nm b{font-weight:600;color:#e2ebfa}
+.tbl td.nm span{display:block;font-size:10px;color:var(--dim)}
+.tbl td.cnt{font-family:var(--mono);font-size:11px;color:#a9c4e6}
+.nojobs{padding:30px;text-align:center;color:var(--mut);font-size:12.5px}
+.nojobs b{display:block;color:#cfe0ff;font-size:13.5px;margin-bottom:4px}
+.nojobs button{margin-top:10px}
+
+.tag{font-size:9.5px;font-weight:700;padding:2px 7px;border-radius:6px;letter-spacing:.04em;white-space:nowrap}
+.t-red{background:#2a0812;color:#fb7185;border:1px solid #5c1b2b}
+.t-amb{background:#221902;color:#fbbf24;border:1px solid #5c420a}
+.t-cy{background:#062c35;color:#67e8f9;border:1px solid #0e4b58}
+.t-grn{background:#052e16;color:#4ade80;border:1px solid #14532d}
+.t-vio{background:#1a1436;color:#c4b5fd;border:1px solid #322a63}
+
+/* ---------- JOB DETAIL ---------- */
+.backrow{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.back{
+  font:600 12px inherit;background:#0d1729;border:1px solid var(--line2);color:#9fb6d6;
+  padding:6px 11px;border-radius:8px;cursor:pointer;
+}
+.back:hover{color:#cfe0ff;border-color:#35507d}
+.jnav{margin-left:auto;display:flex;gap:5px;font-size:10.5px;color:var(--dim);align-items:center}
+.jnav button{
+  font:600 12px inherit;background:#0d1729;border:1px solid var(--line2);color:#9fb6d6;
+  width:28px;height:28px;border-radius:7px;cursor:pointer;
+}
+.jnav button:hover{color:#cfe0ff;border-color:#35507d}
+
+.jobhead{
+  background:linear-gradient(120deg,#101d33,#0c1424 60%);border:1px solid var(--line);
+  border-radius:var(--r);padding:14px 16px;margin-bottom:12px;
+  display:flex;align-items:flex-start;gap:16px;flex-wrap:wrap;
+}
+.jobhead .big{font:700 18px var(--mono);letter-spacing:.3px}
+.jobhead .nm{font-size:12px;color:#a9bcd8;margin-top:2px}
+.jobhead .cs{font-size:10.5px;color:var(--dim);margin-top:5px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.jobhead .cs .tag{font-size:9.5px}
+.hactions{margin-left:auto;display:flex;gap:7px;flex-wrap:wrap}
+.btn{
+  font:600 11.5px inherit;padding:6px 11px;border-radius:9px;cursor:pointer;
+  background:#12203a;border:1px solid #27395c;color:#bcd4f2;
+}
+.btn:hover{background:#17294a;border-color:#35507d}
+.btn.pri{background:#0b3b46;border-color:#0e5c6b;color:#7dd3fc}
+.btn.dan{background:#2a0812;border-color:#5c1b2b;color:#fda4af}
+
+.nextbox{
+  border:1px solid #1d4b57;background:#06212a;border-radius:11px;padding:9px 12px;
+  font-size:11.5px;color:#8fd8e6;margin-bottom:12px;display:flex;align-items:center;gap:8px;
+}
+.nextbox b{color:#a5f3fc}
+.nextbox .idx{margin-left:auto;font:10.5px var(--mono);color:#3f8f9e}
+
+.jgrid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(320px,1fr);gap:12px;align-items:start}
+@media(max-width:1180px){.jgrid{grid-template-columns:1fr}}
+
+.panel{background:rgba(14,22,38,.78);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.panel > .ph{
+  padding:10px 13px;border-bottom:1px solid var(--line);font-size:10.5px;letter-spacing:.09em;
+  text-transform:uppercase;color:#9fb6d6;font-weight:700;display:flex;align-items:center;gap:8px;
+}
+.panel > .ph .r{margin-left:auto;font-size:10px;letter-spacing:0;text-transform:none;color:var(--dim);font-weight:500}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:1px;background:var(--line)}
+.pcell{background:#0d1729;padding:9px 11px}
+.pcell .k{font-size:9px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);font-weight:650}
+.pcell .v{font-size:12.5px;font-weight:600;margin-top:2px;color:#e2ebfa;font-variant-numeric:tabular-nums}
+.pcell .v small{color:var(--dim);font-weight:500;font-size:10px}
+
+.tline{padding:6px 0}
+.trow{display:grid;grid-template-columns:20px 1fr auto;gap:8px;padding:6px 13px;align-items:start}
+.trow .rail{display:flex;justify-content:center;position:relative}
+.trow .rail::before{content:"";position:absolute;top:14px;bottom:-13px;width:1px;background:#1c2a44}
+.trow:last-child .rail::before{display:none}
+.tdot{width:9px;height:9px;border-radius:50%;background:#2a3a58;margin-top:4px;flex:none;z-index:1;box-shadow:0 0 0 3px #0d1729}
+.trow.done .tdot{background:var(--green)}
+.trow.run .tdot{background:var(--cyan);box-shadow:0 0 0 3px #0d1729,0 0 12px #22d3ee}
+.trow.fail .tdot{background:var(--red);box-shadow:0 0 0 3px #0d1729,0 0 12px #f43f5e}
+.trow.pend{opacity:.45}
+.trow .st{font-size:12px;font-weight:600;color:#c9d9f0}
+.trow.done .st{color:#9fb6d6;font-weight:500}
+.trow.pend .st{color:#6b7f9e;font-weight:500}
+.trow .nt{font-size:10px;color:var(--dim);margin-top:1px}
+.trow .tm{font:10px var(--mono);color:var(--dim);white-space:nowrap;padding-top:2px}
+
+.artlist{padding:4px 0}
+.art{display:flex;align-items:center;gap:9px;padding:7px 13px;font-size:11.5px;color:#b9cbe6;border-bottom:1px solid #101a2c}
+.art:last-child{border-bottom:0}
+.art .ic{width:20px;height:20px;border-radius:5px;display:grid;place-items:center;background:#12203a;border:1px solid #24365a;font:8.5px var(--mono);color:#7dd3fc;flex:none}
+.art .sz{margin-left:auto;font:10px var(--mono);color:var(--dim)}
+.art:hover{background:#101b2e;cursor:pointer}
+
+.warnbox{
+  margin:9px 13px 11px;border:1px solid #5c420a;background:#221902;border-radius:10px;
+  padding:7px 10px;font-size:11px;color:#fcd34d;display:flex;gap:8px;
+}
+
+/* ---------- EXCEPTIONS ---------- */
+.exckpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px}
+
+/* ---------- ROLLOUT ---------- */
+.rgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+@media(max-width:1050px){.rgrid{grid-template-columns:1fr}}
+.flag{display:flex;align-items:center;gap:10px;padding:8px 13px;border-bottom:1px solid #101a2c;font-size:12px}
+.flag:last-child{border-bottom:0}
+.flag .fn{font-family:var(--mono);font-size:11px;color:#b9cbe6}
+.flag .desc{color:var(--dim);font-size:10px;margin-left:2px}
+.sw{margin-left:auto;width:38px;height:21px;border-radius:99px;background:#1b2942;position:relative;flex:none;border:1px solid #2a3a58}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;background:#5b6d8c;transition:.2s}
+.sw.on{background:#0e4b58;border-color:#12707f}
+.sw.on::after{left:19px;background:#22d3ee;box-shadow:0 0 10px #22d3ee}
+.sw.lock{opacity:.6}
+.killrow{padding:12px;display:flex;align-items:center;gap:12px;background:#1a0910;border-bottom:1px solid #5c1b2b}
+.killrow .kt{font-weight:700;color:#fb7185;font-size:12.5px}
+.killrow .ks{font-size:10px;color:#a8757f}
+.modes{display:flex;gap:6px;padding:12px}
+.mode{flex:1;background:#0d1729;border:1px solid var(--line2);border-radius:10px;padding:9px;text-align:center}
+.mode b{display:block;font-size:11.5px;letter-spacing:.08em}
+.mode span{font-size:10px;color:var(--dim)}
+.mode.on{border-color:#12707f;background:#062c35}
+.mode.on b{color:#67e8f9}
+.mode.on span{color:#3f8f9e}
+.note{
+  font-size:11px;color:var(--dim);padding:10px 13px;line-height:1.6;
+  border-top:1px solid var(--line);background:#0a1220;
+}
+.note b{color:#9fb6d6}
+.mono{font-family:var(--mono)}
+
+/* ---------- hint ---------- */
+.hint{
+  display:flex;align-items:center;gap:8px;font-size:11px;color:#63769a;
+  margin:-2px 0 10px 2px;flex-wrap:wrap;
+}
+.hint kbd{
+  font:10px var(--mono);border:1px solid #24365a;border-radius:4px;
+  padding:0 5px;color:#8fa7c9;background:#101c30;
+}
+</style>
+</head>
+<body>
+
+<div class="mockbar">
+  <span class="dot"></span>
+  <b>Static visual mockup</b> — no live data, no AE/RIP/engraver connections.
+</div>
+
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">KG</div>
+    <div>
+      <h1>Gravure Automation</h1>
+      <p>Kreativ Gravures · pre-press → RIP → engraving</p>
+    </div>
+  </div>
+  <div class="badges">
+    <span class="badge mode">● DEV</span>
+    <span class="badge kill">■ KILL SWITCH ON</span>
+    <span class="badge gate">GATE G1</span>
+  </div>
+  <div class="spacer"></div>
+  <div class="searchwrap">
+    <div class="search" id="searchbox">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
+      <input id="q" type="text" autocomplete="off" spellcheck="false"
+             placeholder="Search job no, name, customer, machine, RIP, Pantone, LPI, warnings…"
+             aria-label="Search jobs">
+      <button class="clr" id="clr" aria-label="Clear search">✕</button>
+      <kbd>/</kbd>
+    </div>
+    <div class="results" id="res" hidden></div>
+  </div>
+  <div class="clock"><b id="clock">14:32:07</b><span>refresh 15s</span></div>
+  <div class="avatar">MP</div>
+</header>
+
+<nav class="tabs">
+  <button class="tab on" data-v="board">Jobs <span class="n" id="tabn">8</span></button>
+  <button class="tab" data-v="job">Job Detail</button>
+  <button class="tab" data-v="exc">Exceptions <span class="n red">1</span></button>
+  <button class="tab" data-v="roll">Rollout</button>
+  <button class="tab" data-v="trace">Trace</button>
+</nav>
+
+<main>
+
+  <!-- ================= JOBS ================= -->
+  <section class="view" id="v-board">
+    <div class="kpis">
+      <div class="kpi">
+        <div class="lbl">Jobs today</div><div class="val">14</div>
+        <div class="sub"><b>8</b> active · <b>6</b> done</div>
+        <svg class="spark" viewBox="0 0 70 22" fill="none"><path d="M1 18 L12 14 L23 16 L34 8 L45 11 L56 5 L69 2" stroke="#22d3ee" stroke-width="1.5" stroke-linecap="round"/></svg>
+      </div>
+      <div class="kpi k-green"><div class="lbl">Cycle time (avg)</div><div class="val">38<small>min</small></div><div class="sub">manual <b>2h 05m</b></div></div>
+      <div class="kpi k-violet"><div class="lbl">Automation</div><div class="val">0<small>%</small></div><div class="sub">DEV · gates pending</div></div>
+      <div class="kpi k-red"><div class="lbl">Exceptions</div><div class="val">1</div><div class="sub">client reject</div></div>
+      <div class="kpi k-amber"><div class="lbl">Touches / job</div><div class="val">0.6</div><div class="sub">manual <b>6.0</b></div></div>
+      <div class="kpi"><div class="lbl">RIP queue</div><div class="val">2</div><div class="sub">RIP_500 <b>0</b> · RIP_1000 <b>0</b> · RIP_2000 <b>2</b></div></div>
+    </div>
+
+    <div class="filterbar">
+      <div class="seg" role="tablist" aria-label="View">
+        <button id="vbtn-board" class="on" data-view="board">▦ Board</button>
+        <button id="vbtn-list" data-view="list">☰ List</button>
+      </div>
+
+      <label class="fld">Machine
+        <select id="f-machine"><option value="">All</option><option>Ohio GT</option><option>Daetwyler GS 2215</option></select>
+      </label>
+      <label class="fld">Family
+        <select id="f-family"><option value="">All</option></select>
+      </label>
+
+      <button class="pillbtn" id="f-warn" title="Jobs with warnings (defaults applied)">⚠ Warnings</button>
+      <button class="pillbtn" id="f-exc" title="Jobs that stopped and need a human">● Exceptions</button>
+      <button class="ghost" id="f-clear">Clear filters</button>
+
+      <div class="count" id="count">Showing <b>8</b> of 8 jobs</div>
+    </div>
+
+    <div class="hint">
+      <kbd>/</kbd> search · <kbd>↑↓</kbd> pick · <kbd>Enter</kbd> open · <kbd>Esc</kbd> clear · click any job for every parameter
+    </div>
+
+    <div id="boardwrap">
+      <div class="boardhead">
+        <div class="h2">Pipeline</div>
+        <div class="legend">
+          <span><i style="background:#22d3ee"></i>running</span>
+          <span><i style="background:#22c55e"></i>done</span>
+          <span><i style="background:#f43f5e"></i>exception</span>
+          <span><i style="background:#3b4f75"></i>waiting</span>
+        </div>
+      </div>
+      <div class="board" id="board"></div>
+    </div>
+
+    <div class="listwrap" id="listwrap" hidden>
+      <table class="tbl" id="list">
+        <thead><tr id="lhead"></tr></thead>
+        <tbody id="lbody"></tbody>
+      </table>
+      <div id="lempty"></div>
+    </div>
+  </section>
+
+  <!-- ================= JOB DETAIL ================= -->
+  <section class="view" id="v-job" hidden>
+    <div class="backrow">
+      <button class="back" id="backbtn">← Back to jobs</button>
+      <div class="jnav">
+        <span id="jpos"></span>
+        <button id="jprev" title="Previous job">‹</button>
+        <button id="jnext" title="Next job">›</button>
+      </div>
+    </div>
+
+    <div class="jobhead">
+      <div>
+        <div class="big" id="d-no">—</div>
+        <div class="nm" id="d-name">—</div>
+        <div class="cs" id="d-cs"></div>
+      </div>
+      <div class="hactions">
+        <button class="btn">Open folder</button>
+        <button class="btn">Compare vs manual</button>
+        <button class="btn pri">Approve stage</button>
+        <button class="btn dan">Hold / Exception</button>
+      </div>
+    </div>
+
+    <div class="nextbox" id="d-next"></div>
+
+    <div class="jgrid">
+      <div>
+        <div class="panel" style="margin-bottom:12px">
+          <div class="ph">Applied parameters <span class="r">parser + AE SmartNames</span></div>
+          <div class="pgrid" id="d-params"></div>
+        </div>
+        <div class="panel">
+          <div class="ph">Artifacts <span class="r">dev lane only</span></div>
+          <div class="artlist" id="d-art"></div>
+        </div>
+      </div>
+      <div>
+        <div class="panel">
+          <div class="ph">Stage timeline <span class="r" id="d-prog"></span></div>
+          <div class="tline" id="d-timeline"></div>
+          <div id="d-warn"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= EXCEPTIONS ================= -->
+  <section class="view" id="v-exc" hidden>
+    <div class="exckpi">
+      <div class="kpi k-red"><div class="lbl">Open exceptions</div><div class="val">1</div><div class="sub">needs owner</div></div>
+      <div class="kpi k-amber"><div class="lbl">Age (oldest)</div><div class="val">2<small>h 10m</small></div><div class="sub">since stage stop</div></div>
+      <div class="kpi k-green"><div class="lbl">Resolved today</div><div class="val">3</div><div class="sub">avg fix <b>14 min</b></div></div>
+      <div class="kpi"><div class="lbl">Routed to manual</div><div class="val">2</div><div class="sub">fallback worked</div></div>
+    </div>
+    <div class="panel">
+      <div class="ph">Exception queue <span class="r">production manual flow keeps running</span></div>
+      <table class="tbl">
+        <thead><tr><th>Job</th><th>Customer</th><th>Failing stage</th><th>Reason</th><th>Age</th><th>Owner</th><th>Action</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="mono">KG2628001145</td><td>Asian Paints</td>
+            <td><span class="tag t-red">CLIENT_APPROVAL</span></td>
+            <td>Client rejected proof — colour 4 (P485) too dark on emboss</td>
+            <td class="mono">2h 10m</td><td>Prepress · Ravi</td><td><span class="tag t-amb">Retrap &amp; re-proof</span></td>
+          </tr>
+          <tr>
+            <td class="mono">KG2628001104</td><td>Merino</td>
+            <td><span class="tag t-grn">RESOLVED</span></td>
+            <td>Screen ruling missing on card → defaulted 60 LPI, operator set 180</td>
+            <td class="mono">done</td><td>Parser</td><td><span class="tag t-cy">Added to rules</span></td>
+          </tr>
+          <tr>
+            <td class="mono">KG2628001099</td><td>Uflex</td>
+            <td><span class="tag t-grn">RESOLVED</span></td>
+            <td>White choke conflict — substrate already white, choke skipped</td>
+            <td class="mono">done</td><td>Rules</td><td><span class="tag t-cy">Policy confirmed</span></td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="note"><b>Design rule:</b> an exception never blocks the job — automation stops at that stage, the state is marked <span class="mono">EXCEPTION</span>, the dashboard flags it, and the operator finishes manually in the normal production flow.</div>
+    </div>
+  </section>
+
+  <!-- ================= ROLLOUT ================= -->
+  <section class="view" id="v-roll" hidden>
+    <div class="rgrid">
+      <div class="panel">
+        <div class="ph">Mode &amp; kill switch</div>
+        <div class="killrow">
+          <div>
+            <div class="kt">KILL SWITCH — ON</div>
+            <div class="ks">All automation inert. Manual production runs normally.</div>
+          </div>
+          <div class="sw on lock" style="margin-left:auto"></div>
+        </div>
+        <div class="modes">
+          <div class="mode on"><b>DEV</b><span>build &amp; test</span></div>
+          <div class="mode"><b>SHADOW</b><span>real jobs, no writes</span></div>
+          <div class="mode"><b>LIVE</b><span>gated cutover</span></div>
+        </div>
+        <div class="ph" style="border-top:1px solid var(--line)">Live allowlist <span class="r">empty until G9</span></div>
+        <div class="note" style="border-top:0;background:transparent">No job family may write to production folders. Add a family only after its cutover mini-gate is signed.</div>
+      </div>
+
+      <div class="panel">
+        <div class="ph">Feature flags <span class="r">all false in DEV</span></div>
+        <div class="flag"><span class="fn">intake</span><span class="desc">watch + create job</span><span class="sw"></span></div>
+        <div class="flag"><span class="fn">parser</span><span class="desc">PDF → XML contract</span><span class="sw"></span></div>
+        <div class="flag"><span class="fn">photoshop</span><span class="desc">image prep droplet</span><span class="sw"></span></div>
+        <div class="flag"><span class="fn">artpro_cleanup</span><span class="desc">preflight + cleanup</span><span class="sw"></span></div>
+        <div class="flag"><span class="fn">artpro_inkmap</span><span class="desc">ink map + sequence</span><span class="sw"></span></div>
+        <div class="flag"><span class="fn">artpro_trap</span><span class="desc">trap / choke</span><span class="sw"></span></div>
+        <div class="flag"><span class="fn">artpro_eyemark</span><span class="desc">eye mark</span><span class="sw"></span></div>
+        <div class="flag"><span class="fn">workflow2_split</span><span class="desc">split plates</span><span class="sw"></span></div>
+        <div class="flag"><span class="fn">mirror</span><span class="desc">reverse print side</span><span class="sw"></span></div>
+        <div class="flag"><span class="fn">step_repeat</span><span class="desc">S&amp;R</span><span class="sw"></span></div>
+        <div class="flag"><span class="fn">export_separations</span><span class="desc">1-bit TIFF 2540</span><span class="sw"></span></div>
+        <div class="flag"><span class="fn">navigator_submit</span><span class="desc">TEST RIP only</span><span class="sw"></span></div>
+        <div class="flag"><span class="fn">proof</span><span class="desc">watermarked proof</span><span class="sw"></span></div>
+        <div class="flag"><span class="fn">repeat</span><span class="desc">reuse archived master</span><span class="sw"></span></div>
+        <div class="note"><b>Rule:</b> every AE task reads its flag. <span class="mono">false</span> → task skipped, job routes to manual. <span class="mono">navigator_submit</span> is the last flag ever enabled, and only in a supervised test window.</div>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:12px">
+      <div class="ph">Gate register <span class="r">nothing advances without a signed gate</span></div>
+      <table class="tbl">
+        <thead><tr><th>Gate</th><th>After</th><th>Question</th><th>Result</th><th>Rollback</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">G0</td><td>Safety &amp; baseline</td><td>Isolated DEV lane, backups, kill switch tested?</td><td><span class="tag t-amb">PENDING</span></td><td>delete DEV tree</td></tr>
+          <tr><td class="mono">G1</td><td>Spine</td><td>Stub XML → AE job + state file, prod untouched?</td><td><span class="tag t-cy">NEXT</span></td><td>disable DEV_01</td></tr>
+          <tr><td class="mono">G2</td><td>Parser</td><td>Real card → valid XML, 1–9 colours?</td><td><span class="tag t-vio">LOCKED</span></td><td>flag off</td></tr>
+          <tr><td class="mono">G3</td><td>ArtPro+</td><td>Traps / choke correct at 400%?</td><td><span class="tag t-vio">LOCKED</span></td><td>remove .aplist</td></tr>
+          <tr><td class="mono">G4</td><td>Photoshop</td><td>Output matches pressman?</td><td><span class="tag t-vio">LOCKED</span></td><td>flag off</td></tr>
+          <tr><td class="mono">G5</td><td>Nav handoff</td><td>TEST RIP accepts package?</td><td><span class="tag t-vio">LOCKED</span></td><td>flag off</td></tr>
+          <tr><td class="mono">G6</td><td>Proof</td><td>Approve / reject loop works?</td><td><span class="tag t-vio">LOCKED</span></td><td>manual proof</td></tr>
+          <tr><td class="mono">G7</td><td>Repeat</td><td>Repeat matches master?</td><td><span class="tag t-vio">LOCKED</span></td><td>treat as NEW</td></tr>
+          <tr><td class="mono">G8</td><td>Shadow ≥20 jobs</td><td>Matches manual within tolerance?</td><td><span class="tag t-vio">LOCKED</span></td><td>stay shadow</td></tr>
+          <tr><td class="mono">G9</td><td>Cutover</td><td>One family live, rollback rehearsed?</td><td><span class="tag t-vio">LOCKED</span></td><td>remove from allowlist</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ================= TRACE ================= -->
+  <section class="view" id="v-trace" hidden>
+    <div class="panel">
+      <div class="ph">One-job end-to-end trace <span class="r">every decision in order — for customer / QC enquiries</span></div>
+      <div class="tline" id="trace"></div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+/* ================= data ================= */
+const STAGES = [
+  ["INTAKE","Intake"],["PARSE","Parse"],["JOB_CREATED","Job created"],["WAIT_ART","Wait artwork"],
+  ["PREFLIGHT","Preflight"],["PHOTOSHOP","Photoshop"],
+  ["ARTPRO_CLEANUP","ArtPro+ cleanup"],["ARTPRO_INKMAP","Ink map"],["ARTPRO_TRAP","Trap"],["ART_EYEMARK","Eye mark"],
+  ["QC_COMPARE","QC compare"],["PROOF_READY","Proof ready"],["CLIENT_APPROVAL","Client approval"],["APPROVED","Approved"],
+  ["ARCHIVE_MASTER","Archive master"],["SPLIT_PLATES","Split plates"],["MIRROR","Mirror"],["STEP_REPEAT","Step & repeat"],
+  ["NAV_PREFLIGHT","Nav preflight"],["EXPORT_SEPS","Export separations"],["NAV_SUBMIT","Nav submit"],["RIP_QUEUED","RIP queued"],
+  ["ENGRAVING","Engraving"],["MEASURE_QC","Measure QC"],["DONE","Done"]
+];
+const IDX = Object.fromEntries(STAGES.map((s,i)=>[s[0],i]));
+const LBL = Object.fromEntries(STAGES);
+const COLS = [
+  ["Intake & Parse", ["INTAKE","PARSE","JOB_CREATED"]],
+  ["Prepress",       ["WAIT_ART","PREFLIGHT","PHOTOSHOP"]],
+  ["Artwork · ArtPro+", ["ARTPRO_CLEANUP","ARTPRO_INKMAP","ARTPRO_TRAP","ART_EYEMARK"]],
+  ["Approval",       ["QC_COMPARE","PROOF_READY","CLIENT_APPROVAL","APPROVED"]],
+  ["Output & RIP",   ["ARCHIVE_MASTER","SPLIT_PLATES","MIRROR","STEP_REPEAT","NAV_PREFLIGHT","EXPORT_SEPS","NAV_SUBMIT","RIP_QUEUED"]],
+  ["Engraving",      ["ENGRAVING","MEASURE_QC","DONE"]]
+];
+
+const INK = {K:"Black",C:"Cyan",M:"Magenta",Y:"Yellow",W:"White",P:"Spot / Pantone",V:"Varnish"};
+const C = (l,n)=>({c:l,n:n||INK[l]||l});
+const BASE = {
+  substrate:"LDPE-White", side:"REVERSE", mirror:"Yes", ruling:"60", mesh:"≈ 150 mesh",
+  angle:"45°", depth:"35 µm", wall:"130°", channel:"Open", cell:"Quadrangular",
+  trap:"0.20 mm", choke:"0.00 mm", lanes:1, repeats:1, eye:"Centre",
+  cyl:{dia:"146.42", circ:"460.00", len:"740.00", eng:"660.00", bore:"89.00", key:"8 × 4 PA"}
+};
+
+const JOBS = [
+ {no:"KG2627070276",name:"TAJ ATTA 5KG",cust:"Printen Enterprise",family:"4C BOPP packaging",
+  stage:"ARTPRO_TRAP",status:"IN_PROGRESS",machine:"Ohio GT",rip:"RIP_500",lpi:"60",mins:38,
+  colors:[C("K"),C("C"),C("M"),C("Y")],
+  params:{...BASE, colors:"4 · K C M Y", mesh:"≈ 150 mesh"},
+  warnings:["Screen ruling not on card — defaulted to 60 LPI"],
+  art:[["XML","KG2627070276_master.xml","4.1 KB"],["XML","CYL1_K.xml","1.9 KB"],["PDF","KG2627070276_clean.pdf","42 MB"]]},
+
+ {no:"KG2627099001",name:"DEMO 9 COLOR",cust:"—",family:"9C trial",
+  stage:"PHOTOSHOP",status:"IN_PROGRESS",machine:"Ohio GT",rip:"RIP_1000",lpi:"90",mins:12,
+  colors:[C("K"),C("C"),C("M"),C("Y"),C("P","Pantone 485 C"),C("P","Pantone 300 C"),C("W","White 1"),C("W","White 2"),C("V")],
+  params:{...BASE, colors:"9 · K C M Y P485 P300 W1 W2 VARN", ruling:"90", mesh:"≈ 100 mesh", substrate:"PET"},
+  warnings:["2 spot colours mapped to Pantone library","White choke ON (2 white cylinders)"],
+  art:[["XML","KG2627099001_master.xml","6.8 KB"],["XML","9 × cylinder XML","—"]]},
+
+ {no:"KG2628001122",name:"SUNMICA OAK WOOD",cust:"Merino",family:"Decor laminate",
+  stage:"QC_COMPARE",status:"IN_PROGRESS",machine:"Daetwyler GS 2215",rip:"RIP_2000",lpi:"180",mins:55,
+  colors:[C("P","Pantone 485 C"),C("K"),C("V")],
+  params:{...BASE, colors:"3 · P485 K VARN", substrate:"Sunmica base paper", side:"REVERSE",
+    ruling:"180", mesh:"≈ 200 mesh", angle:"30°", depth:"22 µm", wall:"120°", channel:"Hexagonal",
+    cell:"Hexagonal", trap:"0.10 mm", choke:"0.10 mm"},
+  warnings:["Hexagonal cells — verify CellMaster licence at G5"],
+  art:[["XML","KG2628001122_master.xml","3.9 KB"],["PDF","trapped_180lpi.pdf","61 MB"]]},
+
+ {no:"KG2628001145",name:"WALLPAPER DAMASK",cust:"Asian Paints",family:"Wallpaper",
+  stage:"CLIENT_APPROVAL",status:"EXCEPTION",machine:"Daetwyler GS 2215",rip:"RIP_2000",lpi:"120",mins:130,
+  colors:[C("K"),C("C"),C("M"),C("Y"),C("P","Pantone 485 C"),C("V")],
+  params:{...BASE, colors:"6 · K C M Y P485 VARN", substrate:"Wallpaper base", side:"SURFACE",
+    mirror:"No", ruling:"120", mesh:"≈ 140 mesh", angle:"40°", depth:"26 µm",
+    channel:"Open/Hybrid", cell:"Hybrid AM/FM", trap:"0.12 mm", choke:"0.15 mm", lanes:2},
+  warnings:["Client rejected — colour 4 too dark on emboss"],
+  art:[["XML","KG2628001145_master.xml","5.2 KB"],["PDF","proof_v2.pdf","18 MB"]]},
+
+ {no:"KG2628001188",name:"LABEL COSMETIC",cust:"Uflex",family:"Labels 100 LPI",
+  stage:"ENGRAVING",status:"IN_PROGRESS",machine:"Ohio GT",rip:"RIP_1000",lpi:"100",mins:182,
+  colors:[C("K"),C("C"),C("M"),C("Y"),C("W","White")],
+  params:{...BASE, colors:"5 · K C M Y WHITE", substrate:"PET", side:"SURFACE", mirror:"No",
+    ruling:"100", mesh:"≈ 120 mesh", angle:"37.5°", depth:"30 µm", trap:"0.15 mm", choke:"0.15 mm"},
+  warnings:[], art:[["XML","KG2628001188_master.xml","4.4 KB"],["TIFF","5 × 1-bit TIFF","—"]]},
+
+ {no:"KG2628001201",name:"REPEAT · KG2627070276",cust:"Printen Enterprise",family:"Repeat",
+  stage:"STEP_REPEAT",status:"IN_PROGRESS",machine:"Ohio GT",rip:"RIP_500",lpi:"60",mins:18,
+  colors:[C("K"),C("C"),C("M"),C("Y")],
+  params:{...BASE, colors:"4 · K C M Y", substrate:"LDPE-White"},
+  warnings:[], art:[["PDF","archived_master.pdf","41 MB"]]},
+
+ {no:"KG2628001244",name:"NEW CARD RECEIVED",cust:"—",family:"Unclassified",
+  stage:"INTAKE",status:"IN_PROGRESS",machine:"—",rip:"—",lpi:"—",mins:4,
+  colors:[],
+  params:{...BASE, colors:"—", substrate:"—", side:"—"},
+  warnings:["No artwork yet"], art:[["PDF","card.pdf","310 KB"]]},
+
+ {no:"KG2628001233",name:"LAMINATE STONE",cust:"Merino",family:"Decor laminate",
+  stage:"DONE",status:"DONE",machine:"Daetwyler GS 2215",rip:"RIP_2000",lpi:"160",mins:245,
+  colors:[C("P","Pantone 485 C"),C("K"),C("C"),C("V")],
+  params:{...BASE, colors:"4 · P485 K C VARN", substrate:"Sunmica base paper", side:"REVERSE",
+    ruling:"160", mesh:"≈ 180 mesh", angle:"35°", depth:"23 µm", cell:"Elongated", channel:"Elongated",
+    trap:"0.10 mm", choke:"0.10 mm"},
+  warnings:[], art:[["XML","KG2628001233_master.xml","4.0 KB"],["TIFF","4 × 1-bit TIFF","—"],["PDF","proof_approved.pdf","22 MB"]]}
+];
+
+/* ================= helpers ================= */
+const $ = (s,r=document)=>r.querySelector(s);
+const $$ = (s,r=document)=>[...r.querySelectorAll(s)];
+const esc = s => String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const elapsed = m => m<60 ? m+"m" : Math.floor(m/60)+"h "+String(m%60).padStart(2,"0")+"m";
+const chip = c => `<span class="chip c-${c.c}" title="${esc(c.n)}">${c.c}</span>`;
+const stageLabel = k => LBL[k] || k;
+const statusText = s => s==="IN_PROGRESS" ? "in progress" : s==="EXCEPTION" ? "exception" : "done";
+
+function haystack(j){
+  return [
+    j.no, j.name, j.cust, j.family, j.machine, j.rip, j.lpi,
+    j.stage, stageLabel(j.stage), statusText(j.status),
+    j.colors.map(c=>c.c+" "+c.n).join(" "),
+    j.warnings.join(" "),
+    j.art.map(a=>a[1]).join(" "),
+    j.params.substrate, j.params.cell, j.mins+" m"
+  ].join(" ").toLowerCase();
+}
+function tokens(q){ return q.toLowerCase().split(/\s+/).filter(Boolean); }
+function matches(j,q){
+  const t = tokens(q); if(!t.length) return true;
+  const h = haystack(j);
+  return t.every(x=>h.includes(x));
+}
+function hl(text,q){
+  const s = String(text); if(!q.trim()) return esc(s);
+  const parts = tokens(q).map(t=>t.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
+  if(!parts.length) return esc(s);
+  const re = new RegExp("("+parts.join("|")+")","ig");
+  return esc(s).replace(re, m=>`<mark>${m}</mark>`);
+}
+
+function stageState(j,i){
+  const cur = IDX[j.stage];
+  if(j.status==="DONE") return "done";
+  if(i < cur) return "done";
+  if(i > cur) return "pend";
+  return j.status==="EXCEPTION" ? "fail" : "run";
+}
+function progress(j){
+  if(j.status==="DONE") return 100;
+  return Math.round(IDX[j.stage]/(STAGES.length-1)*100);
+}
+function colOf(j){
+  for(let c=0;c<COLS.length;c++) if(COLS[c][1].includes(j.stage)) return c;
+  return 0;
+}
+function nextStage(j){
+  const i = IDX[j.stage];
+  if(j.status==="DONE") return null;
+  return STAGES[i+1] ? STAGES[i+1][1] : null;
+}
+function statusPill(j, small){
+  const cls = j.status==="EXCEPTION" ? "p-fail" : j.status==="DONE" ? "p-done" : "p-run";
+  const txt = j.status==="EXCEPTION" ? "exception" : j.status==="DONE" ? "done" : stageLabel(j.stage).toLowerCase();
+  return `<span class="pill ${cls} ${small?"sm":""}">${txt}</span>`;
+}
+
+/* ================= state ================= */
+const state = { q:"", machine:"", family:"", warn:false, exc:false, view:"board", sort:{key:"no",dir:-1}, rIndex:-1, current:"KG2627070276" };
+
+function visible(){
+  return JOBS.filter(j =>
+    matches(j,state.q) &&
+    (!state.machine || j.machine===state.machine) &&
+    (!state.family  || j.family===state.family) &&
+    (!state.warn || j.warnings.length>0) &&
+    (!state.exc  || j.status==="EXCEPTION")
+  );
+}
+
+/* ================= board ================= */
+function renderBoard(){
+  const list = visible();
+  const b = $("#board"); b.innerHTML="";
+  COLS.forEach(([title,keys],ci)=>{
+    const js = list.filter(j=>colOf(j)===ci);
+    const col = document.createElement("div");
+    col.className="col";
+    col.innerHTML = `<h3>${title}<span class="c">${js.length}</span></h3>
+      <div class="colbody">${js.length ? js.map(cardHTML).join("") : '<div class="none">—</div>'}</div>`;
+    b.appendChild(col);
+  });
+  $$(".job",b).forEach(el=>{
+    el.onclick = ()=>openJob(el.dataset.job);
+  });
+}
+
+function cardHTML(j){
+  const cls = j.status==="EXCEPTION" ? "s-fail" : j.status==="DONE" ? "s-done" : j.stage==="INTAKE" ? "s-wait" : "s-run";
+  const warn = j.warnings.length ? `<span class="warn">⚠ ${j.warnings.length}</span>` : "";
+  const nx = nextStage(j);
+  return `<button class="job ${cls}" data-job="${j.no}" title="Open ${esc(j.no)}">
+    <div class="jhead"><span class="jno">${hl(j.no,state.q)}</span>${statusPill(j)}</div>
+    <div class="jname">${hl(j.name,state.q)}</div>
+    <div class="chips">${j.colors.length ? j.colors.map(chip).join("") : '<span style="font-size:10px;color:#5b6d8c">no colours yet</span>'}</div>
+    <div class="jmeta">
+      <span class="m">${esc(j.machine)}</span>
+      <span class="r">${esc(j.rip)}</span>
+      <span class="r"><b>${esc(j.lpi)}</b> LPI</span>
+      ${warn}
+    </div>
+    <div class="bar"><span style="width:${progress(j)}%"></span></div>
+    <div class="jfoot"><span>${j.colors.length} cyl</span><span>${elapsed(j.mins)}</span>${warn}</div>
+    ${nx ? `<div class="jnext">Next: <b>${nx}</b></div>` : `<div class="jnext">✓ All stages complete</div>`}
+  </button>`;
+}
+
+/* ================= list ================= */
+const LCOLS = [
+  ["no","Job"],["name","Name / customer"],["colors","Colours"],["machine","Machine"],
+  ["rip","RIP"],["lpi","LPI"],["stage","Stage"],["mins","Elapsed"],["status","Status"]
+];
+function renderList(){
+  const head = $("#lhead");
+  head.innerHTML = LCOLS.map(([k,label])=>
+    `<th data-k="${k}" class="${state.sort.key===k?"on":""}">${label}<span class="ar">${state.sort.key===k?(state.sort.dir>0?"▲":"▼"):"↕"}</span></th>`
+  ).join("");
+  $$("th",head).forEach(th=>th.onclick=()=>{
+    const k=th.dataset.k;
+    if(state.sort.key===k) state.sort.dir*=-1; else state.sort={key:k,dir:1};
+    renderList();
+  });
+
+  const arr = visible().slice().sort((a,b)=>{
+    const k = state.sort.key, d = state.sort.dir;
+    if(k==="status"){
+      const rank = s=> s==="EXCEPTION"?0:s==="IN_PROGRESS"?1:2;
+      return (rank(a.status)-rank(b.status))*d;
+    }
+    let va=a[k], vb=b[k];
+    if(k==="colors"){ va=a.colors.length; vb=b.colors.length; return (va-vb)*d; }
+    if(k==="lpi"){ va=parseInt(a.lpi)||0; vb=parseInt(b.lpi)||0; return (va-vb)*d; }
+    if(k==="mins") return (va-vb)*d;
+    if(typeof va==="string") return va.localeCompare(vb)*d;
+    return (va-vb)*d;
+  });
+
+  const body = $("#lbody");
+  body.innerHTML = arr.map(j=>`<tr data-job="${j.no}">
+    <td class="mono">${hl(j.no,state.q)}</td>
+    <td class="nm"><b>${hl(j.name,state.q)}</b><span>${hl(j.cust,state.q)} · ${hl(j.family,state.q)}</span></td>
+    <td>${j.colors.length?`<div class="chips" style="margin:0">${j.colors.map(chip).join("")}</div>`:'<span style="color:#5b6d8c">—</span>'}<span class="cnt"> ${j.colors.length}</span></td>
+    <td>${esc(j.machine)}</td>
+    <td class="mono">${esc(j.rip)}</td>
+    <td class="mono">${esc(j.lpi)}</td>
+    <td>${statusPill(j,true)}</td>
+    <td class="mono">${elapsed(j.mins)}</td>
+    <td>${j.status==="EXCEPTION"?'<span class="tag t-red">EXCEPTION</span>':j.status==="DONE"?'<span class="tag t-grn">DONE</span>':'<span class="tag t-cy">RUNNING</span>'}</td>
+  </tr>`).join("");
+
+  $$("tr[data-job]",body).forEach(tr=>tr.onclick=()=>openJob(tr.dataset.job));
+
+  $("#lempty").innerHTML = arr.length ? "" :
+    `<div class="nojobs"><b>No jobs match your filters</b>Try a different search, or clear the filters.
+     <div><button class="btn" onclick="clearAll()">Clear search &amp; filters</button></div></div>`;
+}
+
+/* ================= search dropdown ================= */
+function renderResults(){
+  const res = $("#res");
+  const q = state.q.trim();
+  if(!q){ res.hidden = true; return; }
+  const found = JOBS.filter(j=>matches(j,q));
+  const show = found.slice(0,8);
+  res.hidden = false;
+  res.innerHTML = `
+    <div class="rhead">${found.length} job${found.length!==1?"s":""} found
+      <span class="x">${show.length<found.length?`showing first ${show.length}`:""}</span></div>
+    ${show.length ? show.map((j,i)=>`
+      <button class="rrow ${i===state.rIndex?"sel":""}" data-job="${j.no}">
+        <span class="rno">${hl(j.no,q)}</span>
+        <span class="rn"><b>${hl(j.name,q)}</b>
+          <span>${hl(j.cust,q)} · ${hl(j.family,q)} · ${j.colors.length} cyl</span></span>
+        ${statusPill(j,true)}
+      </button>`).join("")
+    : `<div class="empty-res">No job matches <b>“${esc(q)}”</b>.
+        <div class="sugg">
+          <button data-try="TAJ">TAJ</button>
+          <button data-try="Merino">Merino</button>
+          <button data-try="wallpaper">wallpaper</button>
+          <button data-try="RIP_2000">RIP_2000</button>
+          <button data-try="Pantone">Pantone</button>
+          <button data-try="180">180 LPI</button>
+        </div></div>`}
+    <div class="rfoot">
+      <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
+      <span><kbd>Enter</kbd> open</span>
+      <span><kbd>Esc</kbd> close</span>
+      <span style="margin-left:auto">searches job no · name · customer · machine · RIP · Pantone · LPI · warnings</span>
+    </div>`;
+
+  $$(".rrow",res).forEach(b=>b.onclick=()=>{ openJob(b.dataset.job); closeResults(); });
+  $$("[data-try]",res).forEach(b=>b.onclick=()=>{ setQuery(b.dataset.try); $("#q").focus(); });
+}
+
+function closeResults(){ const r=$("#res"); r.hidden = true; state.rIndex = -1; }
+
+function setQuery(v){
+  state.q = v;
+  const inp = $("#q");
+  if(inp.value !== v) inp.value = v;
+  $("#searchbox").classList.toggle("has", !!v);
+  state.rIndex = v.trim() ? 0 : -1;
+  renderResults();
+  renderBoard(); renderList(); updateCount();
+}
+
+/* ================= counts & view ================= */
+function updateCount(){
+  const n = visible().length, total = JOBS.length;
+  const filtered = state.q || state.machine || state.family || state.warn || state.exc;
+  $("#count").innerHTML = filtered
+    ? `Showing <b>${n}</b> of ${total} jobs · <span style="color:#fbbf24">filtered</span>`
+    : `Showing <b>${n}</b> of ${total} jobs`;
+  $("#tabn").textContent = n;
+}
+
+function setView(v){
+  state.view = v;
+  $("#boardwrap").hidden = v!=="board";
+  $("#listwrap").hidden  = v!=="list";
+  $("#vbtn-board").classList.toggle("on", v==="board");
+  $("#vbtn-list").classList.toggle("on",  v==="list");
+}
+
+function clearAll(){
+  state.q=""; state.machine=""; state.family=""; state.warn=false; state.exc=false;
+  $("#q").value=""; $("#f-machine").value=""; $("#f-family").value="";
+  $("#f-warn").classList.remove("on"); $("#f-exc").classList.remove("on");
+  $("#searchbox").classList.remove("has");
+  closeResults();
+  renderBoard(); renderList(); updateCount();
+}
+window.clearAll = clearAll;
+
+/* ================= job detail ================= */
+const TIMES = ["10:00","10:00","10:00","10:12","10:14","10:18","10:20","10:21","10:22","10:26","10:31","10:40","10:55","11:04","11:06","11:14","11:16","11:22","11:28","11:33","11:35","11:36","11:58","12:20","12:24"];
+
+function openJob(no){
+  const j = JOBS.find(x=>x.no===no); if(!j) return;
+  state.current = no;
+  $(".tab[data-v='job']").click();
+  renderDetail(j);
+}
+
+function renderDetail(j){
+  const p = j.params;
+  const vis = visible();
+  const pos = vis.findIndex(x=>x.no===j.no);
+
+  $("#jpos").textContent = pos>=0 ? `${pos+1} / ${vis.length}` : "";
+
+  $("#d-no").textContent = j.no;
+  $("#d-name").textContent = j.name + (j.cust!=="—" ? "  ·  "+j.cust : "");
+  $("#d-cs").innerHTML = `
+    ${j.status==="EXCEPTION"?'<span class="tag t-red">EXCEPTION</span>':j.status==="DONE"?'<span class="tag t-grn">DONE</span>':'<span class="tag t-cy">IN PROGRESS</span>'}
+    <span><b>Stage</b> ${stageLabel(j.stage)}</span>
+    <span><b>Family</b> ${esc(j.family)}</span>
+    <span><b>Elapsed</b> ${elapsed(j.mins)}</span>
+    <span><b>Owner</b> ${esc(j.machine)}</span>`;
+
+  const nx = nextStage(j);
+  $("#d-next").innerHTML = nx
+    ? `<span>▸</span> <span><b>Next:</b> ${nx} — runs automatically when the current stage finishes.</span>
+       <span class="idx">${IDX[j.stage]+1} / ${STAGES.length}</span>`
+    : `<span>✓</span> <span><b>Complete</b> — all ${STAGES.length} stages finished; artifacts archived.</span>
+       <span class="idx">${STAGES.length} / ${STAGES.length}</span>`;
+
+  const cells = [
+    ["Substrate", esc(p.substrate)],
+    ["Print side / mirror", `${esc(p.side)} <small>· mirror ${esc(p.mirror)}</small>`],
+    ["Ink sequence", esc(p.colors)],
+    ["Screen ruling", `${esc(p.ruling)} LPI <small>${esc(p.mesh||"")}</small>`],
+    ["Cell geometry", `${esc(p.cell)} <small>· ${esc(p.angle)} · ${esc(p.depth)}</small>`],
+    ["Wall / channel", `${esc(p.wall)} <small>· ${esc(p.channel)}</small>`],
+    ["Trapping", `${esc(p.trap)} <small>· white choke ${esc(p.choke)}</small>`],
+    ["Layout", `${p.lanes} lane · ${p.repeats} rep <small>· eye ${esc(p.eye)}</small>`],
+    ["Cylinder Ø / circ", `${esc(p.cyl.dia)} mm <small>· ${esc(p.cyl.circ)} mm</small>`],
+    ["Engrave W / cyl L", `${esc(p.cyl.eng)} mm <small>· ${esc(p.cyl.len)} mm</small>`],
+    ["Bore / keyway", `${esc(p.cyl.bore)} mm <small>· ${esc(p.cyl.key)}</small>`],
+    ["Machine / RIP", `${esc(j.machine)} <small>· ${esc(j.rip)}</small>`]
+  ];
+  $("#d-params").innerHTML = cells.map(([k,v])=>
+    `<div class="pcell"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+
+  $("#d-art").innerHTML = j.art.map(([t,n,s])=>
+    `<div class="art"><span class="ic">${t}</span>${esc(n)}<span class="sz">${esc(s)}</span></div>`).join("")
+    || `<div class="art" style="color:#5b6d8c">No artifacts yet</div>`;
+
+  $("#d-prog").textContent = `${IDX[j.stage]+1} of ${STAGES.length} stages`;
+
+  $("#d-timeline").innerHTML = STAGES.map(([k,label],i)=>{
+    const st = stageState(j,i);
+    const note = st==="run" ? "in progress…" : st==="fail" ? "stopped — routed to exception queue"
+              : st==="done" ? "" : "waiting";
+    return `<div class="trow ${st}">
+      <div class="rail"><span class="tdot"></span></div>
+      <div><div class="st">${label}</div><div class="nt">${note}</div></div>
+      <div class="tm">${st==="pend"?"—":TIMES[i]}</div>
+    </div>`;
+  }).join("");
+
+  $("#d-warn").innerHTML = j.warnings.length
+    ? j.warnings.map(w=>`<div class="warnbox"><span>⚠</span><span>${esc(w)}</span></div>`).join("") : "";
+}
+
+/* ================= trace ================= */
+const TRACE = [
+  "Job card PDF received","Parsed 4 colours → K C M Y","AE job created, 4 cylinder XMLs written",
+  "Artwork received from customer","Preflight: 300 dpi, CMYK, no RGB left",
+  "12 images resampled + sharpened","Bleed / crossmarks / registration added",
+  "Ink map → K C M Y, sequence locked","Trap 0.20 mm, white choke skipped (LDPE-White)",
+  "Eye mark placed centre","Automated diff vs manual: 0.02% pixel delta"
+];
+function renderTrace(){
+  const j = JOBS[0];
+  $("#trace").innerHTML = STAGES.map(([k,label],i)=>{
+    const st = stageState(j,i);
+    const detail = TRACE[i] || "";
+    return `<div class="trow ${st}">
+      <div class="rail"><span class="tdot"></span></div>
+      <div><div class="st">${label}</div>${detail?`<div class="nt">${detail}</div>`:""}</div>
+      <div class="tm">${st==="pend"?"—":"10:"+String(i).padStart(2,"0")}</div>
+    </div>`;
+  }).join("");
+}
+
+/* ================= wiring ================= */
+$$(".tab").forEach(t=>t.onclick=()=>{
+  $$(".tab").forEach(x=>x.classList.remove("on"));
+  t.classList.add("on");
+  $$(".view").forEach(v=>v.hidden=true);
+  const v = t.dataset.v;
+  $("#v-"+v).hidden = false;
+  if(v==="job") renderDetail(JOBS.find(x=>x.no===state.current)||JOBS[0]);
+  if(v==="trace") renderTrace();
+  window.scrollTo({top:0,behavior:"smooth"});
+});
+
+const qEL = $("#q");
+qEL.addEventListener("input", ()=>{ state.rIndex = qEL.value.trim()?0:-1; setQuery(qEL.value); });
+qEL.addEventListener("focus", ()=>{ if(state.q.trim()) renderResults(); });
+qEL.addEventListener("keydown", e=>{
+  const found = JOBS.filter(j=>matches(j,state.q));
+  const max = Math.min(found.length,8);
+  if(e.key==="ArrowDown"){ e.preventDefault(); state.rIndex = Math.min(state.rIndex+1, max-1); renderResults(); }
+  else if(e.key==="ArrowUp"){ e.preventDefault(); state.rIndex = Math.max(state.rIndex-1, 0); renderResults(); }
+  else if(e.key==="Enter"){ e.preventDefault();
+    const pick = found[state.rIndex>=0?state.rIndex:0];
+    if(pick){ openJob(pick.no); closeResults(); qEL.blur(); }
+  }
+  else if(e.key==="Escape"){ closeResults(); qEL.blur(); }
+});
+
+$("#clr").onclick = ()=>{ clearAll(); qEL.focus(); };
+
+document.addEventListener("click", e=>{
+  if(!e.target.closest(".searchwrap")) closeResults();
+});
+document.addEventListener("keydown", e=>{
+  if(e.key==="/" && document.activeElement!==qEL){ e.preventDefault(); qEL.focus(); qEL.select(); }
+  if(e.key==="Escape" && document.activeElement===qEL){ closeResults(); qEL.blur(); }
+});
+
+$("#f-machine").onchange = e=>{ state.machine=e.target.value; renderBoard(); renderList(); updateCount(); };
+$("#f-family").onchange  = e=>{ state.family=e.target.value;  renderBoard(); renderList(); updateCount(); };
+$("#f-warn").onclick = e=>{ state.warn=!state.warn; e.currentTarget.classList.toggle("on",state.warn); renderBoard(); renderList(); updateCount(); };
+$("#f-exc").onclick  = e=>{ state.exc=!state.exc;  e.currentTarget.classList.toggle("on",state.exc); e.currentTarget.classList.toggle("red",state.exc); renderBoard(); renderList(); updateCount(); };
+$("#f-clear").onclick = clearAll;
+
+$("#vbtn-board").onclick = ()=>setView("board");
+$("#vbtn-list").onclick  = ()=>setView("list");
+
+$("#backbtn").onclick = ()=>$(".tab[data-v='board']").click();
+$("#jprev").onclick = ()=>{ const v=visible(); if(!v.length)return; let i=v.findIndex(x=>x.no===state.current); i=(i-1+v.length)%v.length; renderDetail(v[i]); };
+$("#jnext").onclick = ()=>{ const v=visible(); if(!v.length)return; let i=v.findIndex(x=>x.no===state.current); i=(i+1)%v.length; renderDetail(v[i]); };
+
+setInterval(()=>{
+  const d=new Date();
+  $("#clock").textContent=[d.getHours(),d.getMinutes(),d.getSeconds()].map(n=>String(n).padStart(2,"0")).join(":");
+},1000);
+
+/* ================= init ================= */
+(function init(){
+  const fams = [...new Set(JOBS.map(j=>j.family))].sort();
+  $("#f-family").innerHTML = `<option value="">All</option>` + fams.map(f=>`<option>${esc(f)}</option>`).join("");
+  renderBoard(); renderList(); renderDetail(JOBS[0]); renderTrace(); updateCount(); setView("board");
+})();
+</script>
+</body>
+</html>

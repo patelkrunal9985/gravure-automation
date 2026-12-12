@@ -1,0 +1,1929 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gravure Automation — Operational Dashboard</title>
+<style>
+*{box-sizing:border-box}
+:root{
+  --bg:#070b14; --panel:#0e1626; --panel2:#121c2f; --panel3:#16223a;
+  --line:#1d2a42; --line2:#2a3a58; --line3:#354a6e;
+  --tx:#e8eefb; --mut:#8194b4; --dim:#5b6d8c; --dim2:#4a5b76;
+  --cyan:#22d3ee; --green:#22c55e; --amber:#f59e0b; --red:#f43f5e;
+  --violet:#a78bfa; --blue:#3b82f6; --orange:#fb923c;
+  --r:12px; --r2:8px; --sidebar:260px;
+  --mono:"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
+  --shadow:0 4px 24px -8px #000;
+}
+html,body{margin:0;height:100%}
+body{
+  font:13.5px/1.5 "Segoe UI",system-ui,-apple-system,Inter,sans-serif;
+  color:var(--tx);
+  background:
+    radial-gradient(1000px 500px at 8% -8%, #0d1a30 0%, transparent 55%),
+    radial-gradient(800px 400px at 95% 0%, #101b2e 0%, transparent 50%),
+    var(--bg);
+  min-height:100vh;-webkit-font-smoothing:antialiased;display:flex;
+}
+::selection{background:#1e3a5f}
+mark{background:#1b4a5c;color:#a5f3fc;border-radius:2px;padding:0 2px}
+
+/* ---------- LAYOUT ---------- */
+.app{display:flex;width:100%;height:100vh;overflow:hidden}
+
+/* ---------- SIDEBAR ---------- */
+.sidebar{
+  width:var(--sidebar);flex:none;
+  background:rgba(9,14,25,.95);border-right:1px solid var(--line);
+  display:flex;flex-direction:column;position:relative;z-index:50;
+  transition:width .25s cubic-bezier(.2,.8,.2,1);
+}
+.sidebar.collapsed{width:64px}
+.sidebar-header{
+  display:flex;align-items:center;gap:10px;padding:14px 12px;
+  border-bottom:1px solid var(--line);flex:none;
+}
+.sidebar-logo{
+  width:36px;height:36px;border-radius:10px;flex:none;
+  background:linear-gradient(145deg,#1e3a5f,#0b1524);border:1px solid #2c446b;
+  display:grid;place-items:center;font-weight:800;letter-spacing:.5px;color:#9fd7ff;font-size:12px;
+}
+.sidebar-title{flex:1;font-weight:650;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#cfe0ff}
+.sidebar.collapsed .sidebar-title{display:none}
+.sidebar-toggle{
+  width:28px;height:28px;border-radius:7px;display:grid;place-items:center;
+  background:#12203a;border:1px solid var(--line2);color:#9fb6d6;cursor:pointer;font-size:14px;line-height:1;flex-none;
+}
+.sidebar-toggle:hover{background:#17294a;border-color:#35507d;color:#cfe0ff}
+
+.sidebar-nav{flex:1;overflow:auto;padding:8px 6px}
+.nav-section{margin-bottom:16px}
+.nav-section-title{
+  font-size:9.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--dim);
+  font-weight:700;padding:0 12px;margin-bottom:6px;display:flex;align-items:center;gap:6px;
+}
+.sidebar.collapsed .nav-section-title{display:none}
+.nav-item{
+  display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:9px;
+  color:var(--mut);font-weight:600;font-size:12.5px;cursor:pointer;
+  transition:background .12s,color .12s;text-decoration:none;white-space:nowrap;
+}
+.nav-item:hover{background:#16243c;color:#cfe0ff}
+.nav-item.active{background:#16243c;color:#7dd3fc;box-shadow:0 1px 0 #000 inset}
+.nav-item .badge{
+  margin-left:auto;font:600 10px var(--mono);padding:1px 6px;border-radius:6px;
+  background:#1a2942;color:#a9c4e6;border:1px solid var(--line2);
+}
+.nav-item.active .badge{background:#0b3b46;border-color:#0e5c6b;color:#67e8f9}
+.nav-item .badge.red{background:#3a0b16;color:#fb7185;border-color:#5c1b2b}
+.nav-icon{width:20px;height:20px;display:grid;place-items:center;flex:none;font-size:13px;line-height:1}
+.sidebar.collapsed .nav-text{display:none}
+.sidebar.collapsed .nav-item{justify-content:center;padding:9px}
+.sidebar.collapsed .nav-item .badge{display:none}
+
+.sidebar-footer{
+  padding:10px 12px;border-top:1px solid var(--line);flex:none;
+  display:flex;align-items:center;gap:8px;font-size:11px;color:var(--dim);
+}
+.sidebar.collapsed .sidebar-footer{justify-content:center}
+.mode-pills{display:flex;gap:4px}
+.mode-pill{
+  font-size:9.5px;font-weight:700;padding:2px 7px;border-radius:5px;
+  background:#1a2942;border:1px solid var(--line2);color:#a9c4e6;
+}
+.mode-pill.active{background:#0b3b46;border-color:#0e5c6b;color:#67e8f9}
+.mode-pill.kill{background:#250a11;border-color:#5c1b2b;color:#fb7185}
+
+/* ---------- MAIN CONTENT ---------- */
+.main{flex:1;display:flex;flex-direction:column;overflow:hidden;min-width:0}
+
+/* Top bar */
+.topbar{
+  position:sticky;top:0;z-index:40;display:flex;align-items:center;gap:14px;
+  padding:10px 16px;background:rgba(9,14,25,.92);backdrop-filter:blur(16px);
+  border-bottom:1px solid var(--line);flex:none;
+}
+.brand{display:flex;align-items:center;gap:10px;min-width:0;flex:none}
+.brand h1{font-size:14px;margin:0;font-weight:650;letter-spacing:.1px;white-space:nowrap}
+.brand p{margin:1px 0 0;font-size:10.5px;color:var(--dim);white-space:nowrap}
+.badges{display:flex;gap:5px;flex-wrap:wrap;margin-left:4px}
+.badge{
+  display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;
+  font-size:10px;font-weight:700;border:1px solid var(--line2);background:#0b1322;
+  color:var(--mut);letter-spacing:.04em;white-space:nowrap;
+}
+.badge.mode{border-color:#1d4b57;background:#05242d;color:#67e8f9}
+.badge.kill{border-color:#5c1b2b;background:#250a11;color:#fb7185}
+.badge.gate{border-color:#2d2a55;background:#131228;color:#c4b5fd}
+.spacer{flex:1}
+
+/* Search */
+.searchwrap{position:relative;flex:1;max-width:560px;min-width:240px}
+.search{
+  display:flex;align-items:center;gap:10px;
+  background:#0a1324;border:1px solid #24365a;border-radius:12px;
+  padding:0 14px;height:42px;transition:border-color .15s,box-shadow .15s;
+}
+.search:focus-within{border-color:#1a7f8f;box-shadow:0 0 0 3px rgba(34,211,238,.12);background:#0c182a}
+.search svg{flex:none;opacity:.55}
+.search input{
+  flex:1;background:none;border:0;outline:0;color:var(--tx);
+  font:14px inherit;min-width:0;
+}
+.search input::placeholder{color:#63769a}
+.search .clr{display:none;border:0;background:#1a2942;color:#9fb6d6;border-radius:7px;width:24px;height:24px;cursor:pointer;font-size:12px;line-height:1;flex-none}
+.search.has .clr{display:block}
+.search.has kbd{display:none}
+.search kbd{font:10px var(--mono);border:1px solid var(--line2);border-radius:5px;padding:1px 6px;color:#7286a8;background:#0e1728;flex-none}
+
+.results{
+  position:absolute;top:48px;left:0;right:0;z-index:80;
+  background:#0b1526;border:1px solid #26375a;border-radius:12px;
+  box-shadow:var(--shadow);overflow:hidden;max-height:340px;overflow-y:auto;
+}
+.rhead{padding:8px 12px;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);font-weight:700;border-bottom:1px solid #16233b;display:flex;align-items:center;gap:8px}
+.rhead .x{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:600;color:#63769a}
+.rrow{width:100%;text-align:left;background:none;border:0;cursor:pointer;font:inherit;color:inherit;display:grid;grid-template-columns:138px 1fr auto;gap:10px;align-items:center;padding:9px 12px;border-bottom:1px solid #111c30}
+.rrow:hover,.rrow.sel{background:#12233c}
+.rrow .rno{font:600 11px var(--mono);color:#bfe3ff;white-space:nowrap}
+.rrow .rn{min-width:0}
+.rrow .rn b{display:block;font-size:12px;font-weight:600;color:#e2ebfa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rrow .rn span{display:block;font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rfoot{padding:7px 12px;font-size:10px;color:#63769a;display:flex;gap:10px;align-items:center;background:#0a1322}
+.rfoot kbd{font:9px var(--mono);border:1px solid #24365a;border-radius:4px;padding:0 4px;color:#8fa7c9;background:#101c30}
+.empty-res{padding:16px 12px;font-size:12px;color:var(--mut);line-height:1.7}
+.empty-res b{color:#fbbf24}
+.sugg{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
+.sugg button{font:11px inherit;background:#12203a;border:1px solid #27395c;color:#a9c4e6;padding:3px 8px;border-radius:6px;cursor:pointer}
+.sugg button:hover{background:#17294a;border-color:#35507d}
+
+.clock{text-align:right;font-variant-numeric:tabular-nums;flex:none}
+.clock b{display:block;font:600 14px var(--mono);letter-spacing:.5px}
+.clock span{font-size:10px;color:var(--dim)}
+.avatar{width:32px;height:32px;border-radius:9px;display:grid;place-items:center;flex:none;background:linear-gradient(145deg,#243b5e,#122033);border:1px solid #2c446b;font-size:11px;font-weight:700;color:#bfe3ff}
+
+/* Content area */
+.content{flex:1;overflow:auto;padding:14px 16px 30px}
+.view[hidden]{display:none}
+
+/* KPI strip */
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:14px}
+.kpi{background:linear-gradient(180deg,rgba(18,28,47,.9),rgba(12,19,33,.9));border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;position:relative}
+.kpi::after{content:"";position:absolute;inset:0 0 auto 0;height:2px;background:linear-gradient(90deg,var(--cyan),transparent);opacity:.5}
+.kpi.k-green::after{background:linear-gradient(90deg,var(--green),transparent)}
+.kpi.k-amber::after{background:linear-gradient(90deg,var(--amber),transparent)}
+.kpi.k-red::after{background:linear-gradient(90deg,var(--red),transparent)}
+.kpi.k-violet::after{background:linear-gradient(90deg,var(--violet),transparent)}
+.kpi .lbl{font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);font-weight:650}
+.kpi .val{font-size:22px;font-weight:700;letter-spacing:-.5px;margin-top:1px;font-variant-numeric:tabular-nums}
+.kpi .val small{font-size:10.5px;font-weight:600;color:var(--mut);margin-left:3px}
+.kpi .sub{font-size:10px;color:var(--dim);margin-top:1px}
+.kpi .sub b{color:#9fb6d6;font-weight:600}
+
+/* Toolbar */
+.toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:rgba(14,22,38,.72);border:1px solid var(--line);border-radius:12px;padding:9px 10px;margin-bottom:12px}
+.toolbar .seg{display:flex;background:#0a1322;border:1px solid var(--line2);border-radius:9px;padding:2px}
+.toolbar .seg button{font:600 11.5px inherit;border:0;background:none;color:var(--mut);padding:5px 10px;border-radius:7px;cursor:pointer;display:flex;align-items:center;gap:5px}
+.toolbar .seg button.on{background:#16243c;color:#93e8fc;box-shadow:0 1px 0 #000 inset}
+.toolbar .fld{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--dim);font-weight:600}
+.toolbar .fld select{font:12px inherit;background:#0a1322;border:1px solid var(--line2);color:#cfe0ff;border-radius:8px;padding:5px 9px;outline:none;cursor:pointer;max-width:170px}
+.toolbar .fld select:focus{border-color:#1a7f8f}
+.toolbar .pillbtn{font:600 11.5px inherit;background:#0a1322;border:1px solid var(--line2);color:#9fb6d6;padding:5px 10px;border-radius:8px;cursor:pointer;display:flex;align-items:center;gap:6px}
+.toolbar .pillbtn:hover{border-color:#35507d;color:#cfe0ff}
+.toolbar .pillbtn.on{background:#3a2a05;border-color:#6b4d0a;color:#fbbf24}
+.toolbar .pillbtn.on.red{background:#2a0812;border-color:#5c1b2b;color:#fb7185}
+.toolbar .ghost{font:600 11.5px inherit;background:none;border:1px solid transparent;color:#63769a;padding:5px 9px;border-radius:8px;cursor:pointer}
+.toolbar .ghost:hover{color:#cfe0ff;border-color:var(--line2)}
+.toolbar .count{margin-left:auto;font-size:11px;color:var(--dim)}
+.toolbar .count b{color:#cfe0ff;font-weight:650}
+
+/* ================= WORK QUEUE ================= */
+#workQueue{display:block;background:rgba(14,22,38,.9);border:1px solid var(--line);border-radius:var(--r);padding:4px 0;margin:0}
+#workQueue .qhead{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border-bottom:1px solid var(--line);font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim)}
+#workQueue .qempty{padding:20px;color:var(--mut);text-align:center}
+#workQueue .qrow{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid #111c30;font-size:11px;color:#c3d4ea;cursor:pointer}
+#workQueue .qrow:last-child{border-bottom:0}
+#workQueue .qjob{font:600 11px var(--mono);color:#bfe3ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#workQueue .qstage{font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--dim);padding:2px 6px;border-radius:4px;background:#1a2942;min-width:100px}
+#workQueue .qstage.manual{background:#3a0b16;color:#fb7185}
+#workQueue .qstage.auto{background:#062c35;color:#7dd3fc}
+#workQueue .qage{font-size:10px;color:#fbbf24;font-family:var(--mono)}
+#workQueue .qactions{display:flex;gap:4px;font-size:10px}
+#workQueue .qactions .btn{font:600 9.5px inherit;padding:3px 6px;border-radius:5px;cursor:pointer}
+#workQueue .qactions .pri{background:#0b3b46;border:1px solid #0e5c6b;color:#7dd3fc}
+#workQueue .qactions .dan{background:#2a0812;border:1px solid #5c1b2b;color:#fda4af}
+
+/* ================= JOBS LIST ================= */
+.jobs-wrap{display:flex;flex-direction:column;gap:12px}
+.jobs-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:gap:10px}
+.jobs-title{font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:#a9bcd8}
+.tbl{width:100%;border-collapse:collapse;font-size:12px}
+.tbl th{
+  text-align:left;font-size:9.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);
+  font-weight:700;padding:9px 12px;border-bottom:1px solid var(--line);background:#0b1423;
+  white-space:nowrap;cursor:pointer;user-select:none;
+}
+.tbl th:hover{color:#cfe0ff}
+.tbl th .ar{opacity:.35;font-size:8px;margin-left:3px}
+.tbl th.on{color:#7dd3fc}
+.tbl th.on .ar{opacity:1}
+.tbl td{padding:9px 12px;border-bottom:1px solid #111c30;color:#c3d4ea;vertical-align:middle}
+.tbl tbody tr{cursor:pointer;transition:background .1s}
+.tbl tbody tr:hover td{background:#0f1a2c}
+.tbl td.mono{font-family:var(--mono);font-size:11px;color:#bfe3ff;white-space:nowrap}
+.tbl td.nm b{font-weight:600;color:#e2ebfa}
+.tbl td.nm span{display:block;font-size:10px;color:var(--dim)}
+.tbl td.cnt{font-family:var(--mono);font-size:11px;color:#a9c4e6}
+.nojobs{padding:30px;text-align:center;color:var(--mut);font-size:12.5px}
+.nojobs b{display:block;color:#cfe0ff;font-size:13.5px;margin-bottom:4px}
+
+.tag{font-size:9.5px;font-weight:700;padding:2px 7px;border-radius:6px;letter-spacing:.04em;white-space:nowrap}
+.t-red{background:#2a0812;color:#fb7185;border:1px solid #5c1b2b}
+.t-amb{background:#221902;color:#fbbf24;border:1px solid #5c420a}
+.t-cy{background:#062c35;color:#67e8f9;border:1px solid #0e4b58}
+.t-grn{background:#052e16;color:#4ade80;border:1px solid #14532d}
+.t-vio{background:#1a1436;color:#c4b5fd;border:1px solid #322a63}
+
+.chip{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:4px;font:700 8px var(--mono);color:#000;border:1px solid rgba(255,255,255,.25);margin-right:2px}
+.chip-K{background:#2b3244;color:#dfe7f5}
+.chip-C{background:#22d3ee}
+.chip-M{background:#e879f9;color:#2a0033}
+.chip-Y{background:#fde047}
+.chip-W{background:#f1f5f9}
+.chip-P{background:#a78bfa}
+.chip-V{background:#f59e0b;color:#2a1a00}
+td.cols-cell{white-space:nowrap}
+td.cols-cell .chiprow{display:inline-flex;gap:2px;vertical-align:middle}
+td.cols-cell .cnt{margin-left:7px;font:600 10px var(--mono);color:#7f93b3;vertical-align:middle}
+
+/* ================= JOB DETAIL (with sub-tabs) ================= */
+.detail-back{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.detail-back .back{font:600 12px inherit;background:#0d1729;border:1px solid var(--line2);color:#9fb6d6;padding:6px 11px;border-radius:8px;cursor:pointer}
+.detail-back .back:hover{color:#cfe0ff;border-color:#35507d}
+.detail-back .jnav{margin-left:auto;display:flex;gap:5px;font-size:10.5px;color:var(--dim);align-items:center}
+.detail-back .jnav button{font:600 12px inherit;background:#0d1729;border:1px solid var(--line2);color:#9fb6d6;width:28px;height:28px;border-radius:7px;cursor:pointer}
+.detail-back .jnav button:hover{color:#cfe0ff;border-color:#35507d}
+
+.detail-head{
+  background:linear-gradient(120deg,#101d33,#0c1424 60%);border:1px solid var(--line);
+  border-radius:var(--r);padding:14px 16px;margin-bottom:12px;
+  display:flex;align-items:flex-start;gap:16px;flex-wrap:wrap;
+}
+.detail-head .big{font:700 18px var(--mono);letter-spacing:.3px}
+.detail-head .nm{font-size:12px;color:#a9bcd8;margin-top:2px}
+.detail-head .cs{font-size:10.5px;color:var(--dim);margin-top:5px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.detail-actions{margin-left:auto;display:flex;gap:7px;flex-wrap:wrap}
+.btn{font:600 11.5px inherit;padding:6px 11px;border-radius:9px;cursor:pointer;background:#12203a;border:1px solid #27395c;color:#bcd4f2}
+.btn:hover{background:#17294a;border-color:#35507d}
+.btn.pri{background:#0b3b46;border-color:#0e5c6b;color:#7dd3fc}
+.btn.dan{background:#2a0812;border-color:#5c1b2b;color:#fda4af}
+
+.nextbox{border:1px solid #1d4b57;background:#06212a;border-radius:11px;padding:9px 12px;font-size:11.5px;color:#8fd8e6;margin-bottom:12px;display:flex;align-items:center;gap:8px}
+.nextbox b{color:#a5f3fc}
+.nextbox .idx{margin-left:auto;font:10.5px var(--mono);color:#3f8f9e}
+
+/* Sub-tabs */
+.subtabs{
+  display:flex;gap:1px;background:var(--line);border-radius:var(--r);padding:2px;margin-bottom:12px;border:1px solid var(--line2);
+}
+.subtab{
+  appearance:none;background:none;border:0;cursor:pointer;color:var(--mut);
+  font:inherit;font-weight:600;font-size:12px;padding:8px 14px;border-radius:var(--r2);
+  white-space:nowrap;display:flex;align-items:center;gap:6px;
+}
+.subtab:hover{color:#cfe0ff;background:#16243c}
+.subtab.on{color:#7dd3fc;background:#16243c;box-shadow:0 1px 0 #000 inset}
+.subtab .n{font:10px var(--mono);background:#1a2942;color:#a9c4e6;padding:1px 6px;border-radius:6px}
+.subtab.on .n{background:#0b3b46;color:#67e8f9}
+.subtab .n.red{background:#3a0b16;color:#fb7185}
+.subpanel[hidden]{display:none}
+
+/* Panels */
+.panel{background:rgba(14,22,38,.78);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.panel > .ph{padding:10px 13px;border-bottom:1px solid var(--line);font-size:10.5px;letter-spacing:.09em;text-transform:uppercase;color:#9fb6d6;font-weight:700;display:flex;align-items:center;gap:8px}
+.panel > .ph .r{margin-left:auto;font-size:10px;letter-spacing:0;text-transform:none;color:var(--dim);font-weight:500}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:1px;background:var(--line)}
+.pcell{background:#0d1729;padding:9px 11px}
+.pcell .k{font-size:9px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);font-weight:650}
+.pcell .v{font-size:12.5px;font-weight:600;margin-top:2px;color:#e2ebfa;font-variant-numeric:tabular-nums}
+.pcell .v small{color:var(--dim);font-weight:500;font-size:10px}
+
+/* Cylinders table (sub-tab) */
+.cyl-tbl{width:100%;border-collapse:collapse;font-size:11.5px}
+.cyl-tbl th{text-align:left;font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);font-weight:700;padding:8px 11px;border-bottom:1px solid var(--line);background:#0b1423;white-space:nowrap}
+.cyl-tbl td{padding:8px 11px;border-bottom:1px solid #111c30;color:#c3d4ea;vertical-align:middle}
+.cyl-tbl tbody tr{cursor:pointer}
+.cyl-tbl tbody tr:hover td{background:#0f1a2c}
+.cyl-tbl .mono{font-family:var(--mono);font-size:11px;color:#bfe3ff}
+.cyl-tbl .cell-tag{font-size:8.5px;font-weight:700;padding:1px 6px;border-radius:4px;background:#1a2942;color:#a9c4e6;border:1px solid var(--line2)}
+
+/* Stage timeline */
+.tline{padding:6px 0}
+.trow{display:grid;grid-template-columns:20px 1fr auto;gap:8px;padding:6px 13px;align-items:start}
+.trow .rail{display:flex;justify-content:center;position:relative}
+.trow .rail::before{content:"";position:absolute;top:14px;bottom:-13px;width:1px;background:#1c2a44}
+.trow:last-child .rail::before{display:none}
+.tdot{width:9px;height:9px;border-radius:50%;background:#2a3a58;margin-top:4px;flex:none;z-index:1;box-shadow:0 0 0 3px #0d1729}
+.trow.done .tdot{background:var(--green)}
+.trow.run .tdot{background:var(--cyan);box-shadow:0 0 0 3px #0d1729,0 0 12px #22d3ee}
+.trow.fail .tdot{background:var(--red);box-shadow:0 0 0 3px #0d1729,0 0 12px #f43f5e}
+.trow.pend{opacity:.45}
+.trow .st{font-size:12px;font-weight:600;color:#c9d9f0}
+.trow.done .st{color:#9fb6d6;font-weight:500}
+.trow.pend .st{color:#6b7f9e;font-weight:500}
+.trow .nt{font-size:10px;color:var(--dim);margin-top:1px}
+.trow .tm{font:10px var(--mono);color:var(--dim);white-space:nowrap;padding-top:2px}
+
+.artlist{padding:4px 0}
+.art{display:flex;align-items:center;gap:9px;padding:7px 13px;font-size:11.5px;color:#b9cbe6;border-bottom:1px solid #101a2c}
+.art:last-child{border-bottom:0}
+.art .ic{width:20px;height:20px;border-radius:5px;display:grid;place-items:center;background:#12203a;border:1px solid #24365a;font:8.5px var(--mono);color:#7dd3fc;flex-none}
+.art .sz{margin-left:auto;font:10px var(--mono);color:var(--dim)}
+.art:hover{background:#101b2e;cursor:pointer}
+
+.warnbox{margin:9px 13px 11px;border:1px solid #5c420a;background:#221902;border-radius:10px;padding:7px 10px;font-size:11px;color:#fcd34d;display:flex;gap:8px}
+
+/* Compare panel */
+.compare-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:900px){.compare-grid{grid-template-columns:1fr}}
+.comp-col .ph{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:#9fb6d6;font-weight:700;padding:8px 12px;background:#0b1423;border-bottom:1px solid var(--line)}
+.comp-col .row{display:flex;justify-content:space-between;padding:8px 12px;border-bottom:1px solid #111c30;font-size:11.5px}
+.comp-col .row .k{color:var(--dim)}
+.comp-col .row .v{font-weight:600;color:#e2ebfa}
+.comp-col .row.diff .v{color:#fbbf24}
+.comp-col .row.diff .k{color:#fbbf24}
+
+/* ================= MACHINES VIEW ================= */
+.machines-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:12px}
+.machine-card{
+  background:rgba(14,22,38,.72);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;
+}
+.machine-card-header{
+  display:flex;align-items:center;gap:10px;padding:12px 14px;
+  background:linear-gradient(180deg,#131e33,#0d1729);border-bottom:1px solid var(--line);
+}
+.machine-card-header .icon{width:34px;height:34px;border-radius:9px;display:grid;place-items:center;font-weight:800;font-size:12px;color:#000;flex:none}
+.machine-card-header .icon.ohio{background:linear-gradient(145deg,#22d3ee,#0e7490)}
+.machine-card-header .icon.daet{background:linear-gradient(145deg,#a78bfa,#7c3aed)}
+.machine-card-header .info{flex:1;min-width:0}
+.machine-card-header .name{font-weight:700;font-size:12.5px;color:#e2ebfa}
+.machine-card-header .meta{font-size:10px;color:var(--dim);display:flex;gap:6px;flex-wrap:wrap}
+.machine-card-header .load{text-align:right;font:11px var(--mono);color:#7dd3fc}
+.machine-card-body{padding:10px;max-height:300px;overflow:auto}
+.machine-cyl{display:flex;align-items:center;gap:8px;padding:7px 9px;background:#0d1729;border:1px solid var(--line2);border-radius:8px;margin-bottom:7px}
+.machine-cyl:last-child{margin-bottom:0}
+.machine-cyl .id{font:600 10.5px var(--mono);color:#bfe3ff;min-width:56px}
+.machine-cyl .col{width:14px;height:14px;border-radius:3px;flex:none}
+.machine-cyl .job{flex:1;font-size:11px;font-weight:600;color:#e2ebfa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.machine-cyl .cust{font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}
+.machine-cyl .meta{display:flex;align-items:center;gap:6px;font-size:10px;color:var(--dim)}
+.machine-cyl .lpi{font-family:var(--mono);color:#7dd3fc;font-weight:600}
+.machine-cyl .status{font-size:8.5px;font-weight:700;padding:1px 6px;border-radius:5px;text-transform:uppercase}
+.machine-cyl .status.run{background:rgba(34,211,238,.2);color:#7dd3fc}
+.machine-cyl .status.done{background:rgba(34,197,94,.2);color:#4ade80}
+.machine-cyl .status.wait{background:rgba(245,158,11,.2);color:#fbbf24}
+.machine-cyl .status.exception{background:rgba(244,63,94,.2);color:#fb7185}
+
+/* ================= EXCEPTIONS ================= */
+.exc-kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px}
+.exc-tbl{width:100%;border-collapse:collapse;font-size:11.5px}
+.exc-tbl th{text-align:left;font-size:9.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);font-weight:700;padding:9px 12px;border-bottom:1px solid var(--line);background:#0b1423;white-space:nowrap}
+.exc-tbl td{padding:9px 12px;border-bottom:1px solid #111c30;color:#c3d4ea;vertical-align:middle}
+.exc-tbl .mono{font-family:var(--mono);font-size:11px;color:#bfe3ff}
+
+/* ================= ROLLOUT ================= */
+.rgrid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+@media(max-width:1050px){.rgrid{grid-template-columns:1fr}}
+.flag{display:flex;align-items:center;gap:10px;padding:8px 13px;border-bottom:1px solid #101a2c;font-size:12px}
+.flag:last-child{border-bottom:0}
+.flag .fn{font-family:var(--mono);font-size:11px;color:#b9cbe6}
+.flag .desc{color:var(--dim);font-size:10px;margin-left:2px}
+.sw{margin-left:auto;width:38px;height:21px;border-radius:99px;background:#1b2942;position:relative;flex:none;border:1px solid #2a3a58}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50px;background:#5b6d8c;transition:.2px}
+.sw.on{background:#0e4b58;border-color:#12707f}
+.sw.on::after{left:19px;background:#22d3ee;box-shadow:0 0 10px #22d3ee}
+.sw.lock{opacity:.6}
+.killrow{padding:12px;display:flex;align-items:center;gap:12px;background:#1a0910;border-bottom:1px solid #5c1b2b;border-radius:var(--r) var(--r) 0 0}
+.killrow .kt{font-weight:700;color:#fb7185;font-size:12.5px}
+.killrow .ks{font-size:10px;color:#a8757f}
+.modes{display:flex;gap:6px;padding:12px;background:#0b1423;border:1px solid var(--line);border-top:0;border-radius:0 0 var(--r) var(--r)}
+.mode{flex:1;background:#0d1729;border:1px solid var(--line2);border-radius:10px;padding:9px;text-align:center}
+.mode b{display:block;font-size:11.5px;letter-spacing:.08px}
+.mode span{font-size:10px;color:var(--dim)}
+.mode.on{border-color:#12707f;background:#062c35}
+.mode.on b{color:#67e8f9}
+.mode.on span{color:#3f8f9e}
+.note{font-size:11px;color:var(--dim);padding:10px 13px;line-height:1.6;border-top:1px solid var(--line);background:#0a1220}
+.note b{color:#9fb6d6}
+
+/* ================= DRAWER (cylinder detail) ================= */
+.drawer{
+  position:fixed;right:0;top:0;bottom:0;width:380px;max-width:100vw;
+  background:linear-gradient(180deg,#0e1626,#0a1324);
+  border-left:1px solid var(--line);box-shadow:-20px 0 60px -20px #000;
+  z-index:100;display:flex;flex-direction:column;transform:translateX(100%);transition:transform .25s cubic-bezier(.2,.8,.2,1);
+}
+.drawer.open{transform:translateX(0)}
+.drawer-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.5);opacity:0;visibility:hidden;transition:opacity .25s,visibility .25s;z-index:99}
+.drawer-backdrop.show{opacity:1;visibility:visible}
+.drawer-header{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line);background:rgba(9,14,25,.9);flex-none}
+.drawer-header h3{margin:0;font-size:13px;font-weight:650}
+.drawer-close{width:32px;height:32px;border-radius:8px;display:grid;place-items:center;background:#12203a;border:1px solid var(--line2);color:#9fb6d6;cursor:pointer;font-size:16px;line-height:1}
+.drawer-close:hover{background:#17294a;border-color:#35507d;color:#cfe0ff}
+.drawer-body{flex:1;overflow:auto;padding:14px 16px}
+.drawer-section{margin-bottom:16px}
+.drawer-section h4{margin:0 0 8px;font-size:10px;letter-spacing:.08px;text-transform:uppercase;color:#9fb6d6;font-weight:700;display:flex;align-items:center;gap:8px}
+.drawer-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px}
+.drawer-grid .item{background:#0d1729;border:1px solid var(--line2);border-radius:8px;padding:8px 10px}
+.drawer-grid .item.full{grid-column:1/-1}
+.drawer-grid .k{font-size:9px;letter-spacing:.08px;text-transform:uppercase;color:var(--dim);font-weight:650}
+.drawer-grid .v{font-size:12px;font-weight:600;margin-top:2px;color:#e2ebfa}
+.drawer-grid .v small{color:var(--dim);font-weight:500;font-size:10px}
+.drawer-actions{display:flex;gap:8px;padding-top:12px;border-top:1px solid var(--line);flex-none}
+.drawer-actions .pri{background:#0b3b46;border:1px solid #0e5c6b;color:#7dd3fc}
+.drawer-actions .sec{background:#12203a;border:1px solid #27395c;color:#bcd4f2}
+.drawer-actions .dan{background:#2a0812;border:1px solid #5c1b2b;color:#fda4af}
+
+/* ================= JOBS CARD BOARD ================= */
+.board{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
+.jcard{text-align:left;font:inherit;color:inherit;cursor:pointer;background:linear-gradient(180deg,#101d33,#0c1424);border:1px solid var(--line2);border-radius:var(--r);padding:11px 12px;display:flex;flex-direction:column;gap:5px;transition:border-color .12s,transform .12s}
+.jcard:hover{border-color:#35507d;transform:translateY(-1px)}
+.jc-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.jc-top .mono{font:600 11px var(--mono);color:#bfe3ff}
+.jc-name{font-size:12.5px;font-weight:650;color:#e2ebfa}
+.jc-sub{font-size:10px;color:var(--dim)}
+.jc-meta{display:flex;align-items:center;gap:6px;font-size:10.5px;color:#9fb6d6;margin-top:2px}
+.jc-foot{display:flex;justify-content:space-between;gap:8px;font-size:10px;color:var(--dim);border-top:1px solid #101a2c;padding-top:5px;margin-top:3px}
+.jc-next{font-size:9.5px;letter-spacing:.05em;text-transform:uppercase;color:#3f8f9e}
+
+/* ================= WORK QUEUE ROWS (refined) ================= */
+#workQueue .qrow{display:grid;grid-template-columns:1fr auto auto auto;gap:12px}
+#workQueue .qmain{min-width:0}
+#workQueue .qsub{font-size:10px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#workQueue .qrow .qjob{overflow:hidden;text-overflow:ellipsis}
+#workQueue .qage{min-width:64px;text-align:right}
+#workQueue .qactions{display:flex;gap:5px}
+#workQueue .qactions .ghost{background:#12203a;border:1px solid #27395c;color:#bcd4f2}
+@media(max-width:820px){#workQueue .qrow{grid-template-columns:1fr auto;row-gap:6px}#workQueue .qage{text-align:left}#workQueue .qactions{grid-column:1/-1;justify-content:flex-end}}
+
+.btn:disabled{opacity:.45;cursor:not-allowed;filter:grayscale(.3)}
+
+/* ================= STAGE POLICY ================= */
+.pol-tbl td{padding:7px 11px}
+.pol-tbl .pn{color:var(--dim);font-size:11px;max-width:360px}
+.pol-tbl tr.is-manual td{background:rgba(245,158,11,.03)}
+.pol-tbl .pbtn{padding:4px 9px;font-size:10.5px;font-weight:600;border-radius:7px;cursor:pointer;background:#12203a;border:1px solid #27395c;color:#bcd4f2;white-space:nowrap}
+.pol-tbl .pbtn:hover{border-color:#35507d;color:#cfe0ff}
+.pol-tbl .pbtn.dan{background:#2a0812;border-color:#5c1b2b;color:#fda4af}
+
+/* ================= ROLE SELECTOR ================= */
+.rolesel{display:flex;align-items:center;gap:6px;font-size:9.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);font-weight:700;flex:none}
+.rolesel select{font:600 11.5px inherit;text-transform:none;letter-spacing:0;background:#0a1322;border:1px solid var(--line2);color:#cfe0ff;border-radius:8px;padding:6px 9px;outline:none;cursor:pointer;max-width:160px}
+.rolesel select:focus{border-color:#1a7f8f}
+@media(max-width:900px){.rolesel>span{display:none}}
+
+/* ================= STAGE MONITOR ================= */
+.stage-board{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;align-items:start}
+.stage-col{background:rgba(14,22,38,.78);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.stage-col .sh{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line);background:#0b1423}
+.stage-col .sh .nm{font-size:12px;font-weight:650;color:#e2ebfa}
+.stage-col .sh .ct{margin-left:auto;font:600 10px var(--mono);color:#9fb6d6;background:#16243c;border:1px solid var(--line2);border-radius:6px;padding:1px 7px}
+.stage-col.waiting{border-color:#5c420a}
+.stage-col.waiting .sh{background:#221902}
+.stage-col.waiting .sh .nm{color:#fbd38d}
+.stage-col .sj{padding:8px 10px;border-bottom:1px solid #101a2c;display:flex;flex-direction:column;gap:5px}
+.stage-col .sj:last-child{border-bottom:0}
+.stage-col .sj-top{display:flex;align-items:center;gap:7px}
+.stage-col .sj-no{font:600 10.5px var(--mono);color:#bfe3ff;white-space:nowrap}
+.stage-col .sj-name{font-size:11px;color:#c3d4ea;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1}
+.stage-col .sj-meta{display:flex;align-items:center;gap:7px;font-size:10px;color:var(--dim)}
+.stage-col .sj-actions{display:flex;gap:5px}
+.stage-col .sj-actions .btn{padding:3px 8px;font-size:10px;border-radius:6px}
+.stage-col .idle{padding:14px 12px;color:#4a5b76;font-size:11px;text-align:center}
+.audit-legend{display:flex;gap:8px;align-items:center;font-size:10px;color:var(--dim);padding:8px 12px;border-bottom:1px solid var(--line);background:#0a1220}
+
+/* ================= TOAST ================= */
+.toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,20px);z-index:200;background:#0b2530;border:1px solid #12707f;color:#a5f3fc;font-size:12px;font-weight:600;padding:9px 16px;border-radius:10px;box-shadow:0 10px 40px -10px #000;opacity:0;visibility:hidden;transition:opacity .2s,transform .2s,visibility .2s;max-width:min(90vw,560px);text-align:center}
+.toast.show{opacity:1;visibility:visible;transform:translate(-50%,0)}
+
+/* responsive */
+@media(max-width:1000px){
+  .sidebar{width:64px}
+  .sidebar .sidebar-title,.sidebar .nav-section-title,.sidebar .nav-text,.sidebar .nav-item .badge{display:none}
+  .sidebar .nav-item{justify-content:center;padding:9px}
+  .sidebar .mode-pills{justify-content:center}
+  .drawer{width:100vw}
+}
+</style>
+</head>
+<body>
+
+<div class="app">
+  <!-- ============ SIDEBAR ============ -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-header">
+      <div class="sidebar-logo">KG</div>
+      <span class="sidebar-title">Gravure Automation</span>
+      <button class="sidebar-toggle" id="sidebarToggle" aria-label="Collapse sidebar">◀</button>
+    </div>
+    <nav class="sidebar-nav" role="navigation">
+      <div class="nav-section">
+        <div class="nav-section-title">Production</div>
+        <a class="nav-item active" data-view="jobs" href="#">
+          <span class="nav-icon">📋</span>
+          <span class="nav-text">Jobs</span>
+          <span class="badge" id="navJobsCount">8</span>
+        </a>
+        <a class="nav-item" data-view="machines" href="#">
+          <span class="nav-icon">🖥</span>
+          <span class="nav-text">Machines</span>
+          <span class="badge" id="navMachCount">2</span>
+        </a>
+      </div>
+      <div class="nav-section" id="stageNavSection">
+        <div class="nav-section-title">Live Stages</div>
+        <div id="stageNav"></div>
+      </div>
+      <div class="nav-section">
+        <div class="nav-section-title">Quality</div>
+        <a class="nav-item" data-view="exceptions" href="#">
+          <span class="nav-icon">⚠</span>
+          <span class="nav-text">Exceptions</span>
+          <span class="badge red" id="navExcCount">2</span>
+        </a>
+      </div>
+      <div class="nav-section">
+        <div class="nav-section-title">Control</div>
+        <a class="nav-item" data-view="rollout" href="#">
+          <span class="nav-icon">🚦</span>
+          <span class="nav-text">Rollout</span>
+        </a>
+        <a class="nav-item" data-view="audit" href="#">
+          <span class="nav-icon">🧾</span>
+          <span class="nav-text">Audit Log</span>
+        </a>
+      </div>
+      <div class="nav-section">
+        <div class="nav-section-title">Workflow</div>
+        <a class="nav-item" data-view="workqueue" href="#">
+          <span class="nav-icon">📦</span>
+          <span class="nav-text">Work Queue</span>
+          <span class="badge" id="navWorkQueueCount">0</span>
+        </a>
+        <a class="nav-item" data-view="policy" href="#">
+          <span class="nav-icon">⚙</span>
+          <span class="nav-text">Stage Policy</span>
+        </a>
+      </div>
+    </nav>
+    <div class="sidebar-footer">
+      <span>Mode</span>
+      <div class="mode-pills">
+        <span class="mode-pill active" id="modeDev">DEV</span>
+        <span class="mode-pill" id="modeShadow">SHADOW</span>
+        <span class="mode-pill" id="modeLive">LIVE</span>
+        <span class="mode-pill kill" id="modeKill">KILL ON</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ============ MAIN ============ -->
+  <main class="main">
+    <header class="topbar">
+      <div class="brand">
+        <h1 id="pageTitle">Jobs</h1>
+        <p id="pageSub">Kreativ Gravures · pre-press → RIP → engraving</p>
+      </div>
+      <div class="badges">
+        <span class="badge mode">● DEV</span>
+        <span class="badge kill">■ KILL SWITCH ON</span>
+        <span class="badge gate">GATE G1</span>
+      </div>
+      <div class="spacer"></div>
+      <div class="searchwrap">
+        <div class="search" id="searchbox">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
+          <input id="q" type="text" autocomplete="off" spellcheck="false" placeholder="Search jobs, cylinders, customers…" aria-label="Search">
+          <button class="clr" id="clr" aria-label="Clear">✕</button>
+          <kbd>/</kbd>
+        </div>
+        <div class="results" id="res" hidden></div>
+      </div>
+      <label class="rolesel" title="Signed-in role — changes which menus are available">
+        <span>Role</span>
+        <select id="roleSelect"></select>
+      </label>
+      <div class="clock"><b id="clock">14:32:07</b><span>refresh 15s</span></div>
+      <div class="avatar" id="avatar">SV</div>
+    </header>
+
+    <div class="content">
+      <!-- ============ JOBS VIEW ============ -->
+      <section class="view" id="v-jobs">
+        <div class="kpis">
+          <div class="kpi"><div class="lbl">Jobs today</div><div class="val">14</div><div class="sub"><b>8</b> active · <b>6</b> done</div></div>
+          <div class="kpi k-green"><div class="lbl">Avg cycle</div><div class="val">38<small>min</small></div><div class="sub">manual <b>2h 05m</b></div></div>
+          <div class="kpi k-violet"><div class="lbl">Automation</div><div class="val">0<small>%</small></div><div class="sub">DEV · gates pending</div></div>
+          <div class="kpi k-red"><div class="lbl">Exceptions</div><div class="val">1</div><div class="sub">job in exception</div></div>
+          <div class="kpi k-amber"><div class="lbl">Touches/job</div><div class="val">0.6</div><div class="sub">manual <b>6.0</b></div></div>
+          <div class="kpi"><div class="lbl">RIP queue</div><div class="val">2</div><div class="sub">RIP_2000 <b>2</b></div></div>
+        </div>
+
+        <div class="toolbar">
+          <div class="seg" role="tablist">
+            <button id="jbtn-table" class="on" data-jview="table">☰ Table</button>
+            <button id="jbtn-cards" data-jview="cards">▦ Cards</button>
+          </div>
+          <label class="fld">Machine
+            <select id="f-machine"><option value="">All</option><option>Ohio GT</option><option>Daetwyler GS 2215</option></select>
+          </label>
+          <label class="fld">Family
+            <select id="f-family"><option value="">All</option></select>
+          </label>
+          <button class="pillbtn" id="f-warn" title="Jobs with warnings">⚠ Warnings</button>
+          <button class="pillbtn" id="f-exc" title="Jobs in exception">● Exceptions</button>
+          <button class="ghost" id="f-clear">Clear</button>
+          <div class="count" id="jcount">Showing <b>8</b> of 8 jobs</div>
+        </div>
+
+        <div id="jobsTableWrap">
+          <table class="tbl" id="jobsTable">
+            <thead><tr id="jhead"></tr></thead>
+            <tbody id="jbody"></tbody>
+          </table>
+          <div id="jempty"></div>
+        </div>
+
+        <div id="jobsCardsWrap" hidden>
+          <div class="board" id="jobsBoard"></div>
+        </div>
+      </section>
+
+      <!-- ============ JOB DETAIL VIEW ============ -->
+      <section class="view" id="v-job-detail" hidden>
+        <div class="detail-back">
+          <button class="back" id="detailBack">← Back to jobs</button>
+          <div class="jnav">
+            <span id="detailPos"></span>
+            <button id="detailPrev" title="Previous">‹</button>
+            <button id="detailNext" title="Next">›</button>
+          </div>
+        </div>
+
+        <div class="detail-head">
+          <div>
+            <div class="big" id="d-no">—</div>
+            <div class="nm" id="d-name">—</div>
+            <div class="cs" id="d-cs"></div>
+          </div>
+          <div class="detail-actions">
+            <button class="btn">Open folder</button>
+            <button class="btn">Compare vs manual</button>
+            <button class="btn pri" id="detailPush">Push Forward</button>
+            <button class="btn dan" id="detailSkip">Skip</button>
+          </div>
+        </div>
+
+        <div class="nextbox" id="d-next"></div>
+
+        <div class="subtabs">
+          <button class="subtab on" data-sub="overview">Overview</button>
+          <button class="subtab" data-sub="cylinders">Cylinders <span class="n" id="cylCount">0</span></button>
+          <button class="subtab" data-sub="stages">Stages</button>
+          <button class="subtab" data-sub="artifacts">Artifacts</button>
+          <button class="subtab" data-sub="compare">Compare</button>
+        </div>
+
+        <div class="subpanel" id="sp-overview">
+          <div class="panel" style="margin-bottom:12px">
+            <div class="ph">Applied parameters <span class="r">parser + AE SmartNames</span></div>
+            <div class="pgrid" id="d-params"></div>
+          </div>
+          <div class="panel">
+            <div class="ph">Artifacts <span class="r">dev lane only</span></div>
+            <div class="artlist" id="d-art"></div>
+          </div>
+        </div>
+
+        <div class="subpanel" id="sp-cylinders" hidden>
+          <div class="panel">
+            <div class="ph">Cylinders for this job <span class="r">click to open detail</span></div>
+            <table class="cyl-tbl" id="cylTable">
+              <thead><tr><th>Cyl ID</th><th>Colour</th><th>LPI</th><th>Depth</th><th>Cell</th><th>Angle</th><th>Channel</th><th>Status</th><th>Progress</th></tr></thead>
+              <tbody id="cylBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="subpanel" id="sp-stages" hidden>
+          <div class="panel">
+            <div class="ph">Stage timeline <span class="r" id="d-prog"></span></div>
+            <div class="tline" id="d-timeline"></div>
+            <div id="d-warn"></div>
+          </div>
+        </div>
+
+        <div class="subpanel" id="sp-artifacts" hidden>
+          <div class="panel">
+            <div class="ph">All artifacts</div>
+            <div class="artlist" id="d-art-all"></div>
+          </div>
+        </div>
+
+        <div class="subpanel" id="sp-compare" hidden>
+          <div class="compare-grid">
+            <div class="comp-col">
+              <div class="ph">Automated</div>
+              <div id="compAuto"></div>
+            </div>
+            <div class="comp-col">
+              <div class="ph">Manual (last run)</div>
+              <div id="compManual"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ MACHINES VIEW ============ -->
+      <section class="view" id="v-machines" hidden>
+        <div class="kpis">
+          <div class="kpi"><div class="lbl">Ohio GT load</div><div class="val">78<small>%</small></div><div class="sub">12 cylinders · <b>2 gaps</b></div></div>
+          <div class="kpi"><div class="lbl">Daetwyler load</div><div class="val">54<small>%</small></div><div class="sub">6 cylinders · <b>4 gaps</b></div></div>
+          <div class="kpi k-amber"><div class="lbl">Next free</div><div class="val">Ohio GT</div><div class="sub">in <b>2h 15m</b></div></div>
+          <div class="kpi k-red"><div class="lbl">Exceptions</div><div class="val">2</div><div class="sub">cylinders</div></div>
+          <div class="kpi k-green"><div class="lbl">Done today</div><div class="val">14</div><div class="sub">cylinders</div></div>
+          <div class="kpi"><div class="lbl">Waiting for RIP</div><div class="val">8</div><div class="sub">cylinders</div></div>
+        </div>
+        <div class="machines-grid" id="machinesGrid"></div>
+      </section>
+
+      <!-- ============ EXCEPTIONS VIEW ============ -->
+      <section class="view" id="v-exceptions" hidden>
+        <div class="exc-kpi">
+          <div class="kpi k-red"><div class="lbl">Open</div><div class="val">2</div><div class="sub">cylinders</div></div>
+          <div class="kpi k-amber"><div class="lbl">Age (oldest)</div><div class="val">2<small>h 10m</small></div><div class="sub">since stage stop</div></div>
+          <div class="kpi k-green"><div class="lbl">Resolved</div><div class="val">3</div><div class="sub">today · avg <b>14 min</b></div></div>
+          <div class="kpi"><div class="lbl">Routed to manual</div><div class="val">2</div><div class="sub">fallback worked</div></div>
+        </div>
+        <div class="panel">
+          <div class="ph">Exception queue <span class="r">production manual flow continues</span></div>
+          <table class="exc-tbl">
+            <thead><tr><th>Cylinder</th><th>Job</th><th>Customer</th><th>Stage</th><th>Reason</th><th>Age</th><th>Action</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">DA-08</td><td>WALLPAPER DAMASK</td><td>Asian Paints</td><td><span class="tag t-red">CLIENT_APPROVAL</span></td><td>Client rejected — P485 too dark on emboss</td><td class="mono">2h 10m</td><td><span class="tag t-amb">Retrap &amp; re-proof</span></td></tr>
+              <tr><td class="mono">OH-13</td><td>LABEL COSMETIC</td><td>Uflex</td><td><span class="tag t-red">ENGRAVING</span></td><td>White choke conflict on PET substrate</td><td class="mono">45m</td><td><span class="tag t-amb">Review choke policy</span></td></tr>
+            </tbody>
+          </table>
+          <div class="note"><b>Design rule:</b> exception never blocks the job — automation stops, state marked <span class="mono">EXCEPTION</span>, operator finishes manually.</div>
+        </div>
+      </section>
+
+      <!-- ============ ROLLOUT VIEW ============ -->
+      <section class="view" id="v-rollout" hidden>
+        <div class="rgrid">
+          <div class="panel">
+            <div class="ph">Mode &amp; kill switch</div>
+            <div class="killrow">
+              <div><div class="kt">KILL SWITCH — ON</div><div class="ks">All automation inert. Manual production runs normally.</div></div>
+              <div class="sw on lock"></div>
+            </div>
+            <div class="modes">
+              <div class="mode on"><b>DEV</b><span>build &amp; test</span></div>
+              <div class="mode"><b>SHADOW</b><span>real jobs, no writes</span></div>
+              <div class="mode"><b>LIVE</b><span>gated cutover</span></div>
+            </div>
+            <div class="ph" style="border-top:1px solid var(--line)">Live allowlist <span class="r">empty until G9</span></div>
+            <div class="note" style="border-top:0;background:transparent">No family writes to production until its cutover mini-gate is signed.</div>
+          </div>
+          <div class="panel">
+            <div class="ph">Feature flags <span class="r">all false in DEV</span></div>
+            <div class="flag"><span class="fn">intake</span><span class="desc">watch + create job</span><span class="sw"></span></div>
+            <div class="flag"><span class="fn">parser</span><span class="desc">PDF → XML contract</span><span class="sw"></span></div>
+            <div class="flag"><span class="fn">photoshop</span><span class="desc">image prep droplet</span><span class="sw"></span></div>
+            <div class="flag"><span class="fn">artpro_cleanup</span><span class="desc">preflight + cleanup</span><span class="sw"></span></div>
+            <div class="flag"><span class="fn">artpro_inkmap</span><span class="desc">ink map + sequence</span><span class="sw"></span></div>
+            <div class="flag"><span class="fn">artpro_trap</span><span class="desc">trap / choke</span><span class="sw"></span></div>
+            <div class="flag"><span class="fn">artpro_eyemark</span><span class="desc">eye mark</span><span class="sw"></span></div>
+            <div class="flag"><span class="fn">workflow2_split</span><span class="desc">split plates</span><span class="sw"></span></div>
+            <div class="flag"><span class="fn">mirror</span><span class="desc">reverse print side</span><span class="sw"></span></div>
+            <div class="flag"><span class="fn">step_repeat</span><span class="desc">S&amp;R</span><span class="sw"></span></div>
+            <div class="flag"><span class="fn">export_separations</span><span class="desc">1-bit TIFF 2540</span><span class="sw"></span></div>
+            <div class="flag"><span class="fn">navigator_submit</span><span class="desc">TEST RIP only</span><span class="sw"></span></div>
+            <div class="flag"><span class="fn">proof</span><span class="desc">watermarked proof</span><span class="sw"></span></div>
+            <div class="flag"><span class="fn">repeat</span><span class="desc">reuse archived master</span><span class="sw"></span></div>
+            <div class="note"><b>Rule:</b> <span class="mono">navigator_submit</span> last enabled, only in supervised test window.</div>
+          </div>
+        </div>
+        <div class="panel" style="margin-top:12px">
+          <div class="ph">Gate register</div>
+          <table class="tbl">
+            <thead><tr><th>Gate</th><th>After</th><th>Question</th><th>Result</th><th>Rollback</th></tr></thead>
+            <tbody>
+              <tr><td class="mono">G0</td><td>Safety &amp; baseline</td><td>Isolated DEV lane, backups, kill switch tested?</td><td><span class="tag t-amb">PENDING</span></td><td>delete DEV tree</td></tr>
+              <tr><td class="mono">G1</td><td>Spine</td><td>Stub XML → AE job + state file, prod untouched?</td><td><span class="tag t-cy">NEXT</span></td><td>disable DEV_01</td></tr>
+              <tr><td class="mono">G2</td><td>Parser</td><td>Real card → valid XML, 1–9 colours?</td><td><span class="tag t-vio">LOCKED</span></td><td>flag off</td></tr>
+              <tr><td class="mono">G3</td><td>ArtPro+</td><td>Traps / choke correct at 400%?</td><td><span class="tag t-vio">LOCKED</span></td><td>remove .aplist</td></tr>
+              <tr><td class="mono">G4</td><td>Photoshop</td><td>Output matches pressman?</td><td><span class="tag t-vio">LOCKED</span></td><td>flag off</td></tr>
+              <tr><td class="mono">G5</td><td>Nav handoff</td><td>TEST RIP accepts package?</td><td><span class="tag t-vio">LOCKED</span></td><td>flag off</td></tr>
+              <tr><td class="mono">G6</td><td>Proof</td><td>Approve / reject loop works?</td><td><span class="tag t-vio">LOCKED</span></td><td>manual proof</td></tr>
+              <tr><td class="mono">G7</td><td>Repeat</td><td>Repeat matches master?</td><td><span class="tag t-vio">LOCKED</span></td><td>treat as NEW</td></tr>
+              <tr><td class="mono">G8</td><td>Shadow ≥20 jobs</td><td>Matches manual within tolerance?</td><td><span class="tag t-vio">LOCKED</span></td><td>stay shadow</td></tr>
+              <tr><td class="mono">G9</td><td>Cutover</td><td>One family live, rollback rehearsed?</td><td><span class="tag t-vio">LOCKED</span></td><td>remove from allowlist</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ============ WORK QUEUE VIEW ============ -->
+      <section class="view" id="v-workqueue" hidden>
+        <div class="kpis">
+          <div class="kpi k-amber"><div class="lbl">Awaiting action</div><div class="val" id="wqKpiManual">0</div><div class="sub">manual stages</div></div>
+          <div class="kpi k-violet"><div class="lbl">Auto-running</div><div class="val" id="wqKpiAuto">0</div><div class="sub">background, no touch</div></div>
+          <div class="kpi k-red"><div class="lbl">Exceptions</div><div class="val" id="wqKpiExc">0</div><div class="sub">need attention</div></div>
+          <div class="kpi"><div class="lbl">Oldest wait</div><div class="val" id="wqKpiAge">—</div><div class="sub">since stage start</div></div>
+        </div>
+        <div class="panel">
+          <div class="ph">Work Queue <span class="r" id="wqScope">all stages · supervisor view</span></div>
+          <div id="workQueue"></div>
+        </div>
+      </section>
+
+      <!-- ============ STAGE POLICY VIEW ============ -->
+      <section class="view" id="v-policy" hidden>
+        <div class="kpis">
+          <div class="kpi k-amber"><div class="lbl">Manual stages</div><div class="val" id="polManual">0</div><div class="sub">need operator push</div></div>
+          <div class="kpi k-violet"><div class="lbl">Auto stages</div><div class="val" id="polAuto">0</div><div class="sub">run in background</div></div>
+          <div class="kpi"><div class="lbl">Total stages</div><div class="val" id="polStages">0</div><div class="sub">end-to-end</div></div>
+          <div class="kpi k-green"><div class="lbl">Jobs in flow</div><div class="val" id="polJobs">0</div><div class="sub">not complete</div></div>
+        </div>
+        <div class="panel">
+          <div class="ph">Stage policy <span class="r">manual blocks until an operator pushes · auto advances by itself</span></div>
+          <table class="tbl pol-tbl">
+            <thead><tr><th>#</th><th>Key</th><th>Stage</th><th>Type</th><th>What happens</th><th>Jobs here</th><th>Policy</th></tr></thead>
+            <tbody id="policyBody"></tbody>
+          </table>
+        </div>
+        <div class="note" style="margin-top:10px;border:1px solid var(--line);border-radius:10px">
+          <b>Source of truth:</b> <span class="mono">MANUAL_STAGES</span> in the script. In production this lives in the workflow config and every change is written to the audit log. Toggling here only changes this mockup.
+        </div>
+      </section>
+
+      <!-- ============ STAGE MONITOR VIEW ============ -->
+      <section class="view" id="v-stage" hidden>
+        <div class="kpis">
+          <div class="kpi"><div class="lbl">Jobs in group</div><div class="val" id="sgJobs">0</div><div class="sub" id="sgGroupName">—</div></div>
+          <div class="kpi k-amber"><div class="lbl">Waiting for operator</div><div class="val" id="sgManual">0</div><div class="sub">manual stages</div></div>
+          <div class="kpi k-violet"><div class="lbl">Auto-running</div><div class="val" id="sgAuto">0</div><div class="sub">background</div></div>
+          <div class="kpi k-red"><div class="lbl">Exceptions</div><div class="val" id="sgExc">0</div><div class="sub">in this group</div></div>
+        </div>
+        <div class="stage-board" id="stageBoard"></div>
+      </section>
+
+      <!-- ============ AUDIT LOG VIEW ============ -->
+      <section class="view" id="v-audit" hidden>
+        <div class="panel">
+          <div class="ph">Audit log <span class="r">every stage transition across all jobs</span></div>
+          <div class="audit-legend">
+            <span class="tag t-cy">AUTO</span> background
+            <span class="tag t-amb" style="margin-left:10px">MANUAL</span> operator action
+            <span style="margin-left:auto" id="auditCount"></span>
+          </div>
+          <table class="tbl">
+            <thead><tr><th>Time</th><th>Job</th><th>Stage</th><th>Type</th><th>Event</th><th>Actor</th></tr></thead>
+            <tbody id="auditBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- ============ DRAWER ============ -->
+<div class="drawer-backdrop" id="drawerBackdrop"></div>
+<div class="drawer" id="drawer">
+  <div class="drawer-header">
+    <h3 id="dwTitle">Cylinder detail</h3>
+    <button class="drawer-close" id="dwClose" aria-label="Close">✕</button>
+  </div>
+  <div class="drawer-body" id="dwBody"></div>
+  <div class="drawer-actions">
+    <button class="pri" id="dwApprove">Approve &amp; release</button>
+    <button class="sec" id="dwCompare">Compare vs manual</button>
+    <button class="dan" id="dwHold">Hold / Exception</button>
+  </div>
+</div>
+
+<script>
+/* ================= CORE DATA ================= */
+const STAGES = [
+  ["INTAKE","Intake"],["PARSE","Parse"],["JOB_CREATED","Job created"],["WAIT_ART","Wait artwork"],
+  ["PREFLIGHT","Preflight"],["PHOTOSHOP","Photoshop"],
+  ["ARTPRO_CLEANUP","ArtPro+ cleanup"],["ARTPRO_INKMAP","Ink map"],["ARTPRO_TRAP","Trap"],["ART_EYEMARK","Eye mark"],
+  ["QC_COMPARE","QC compare"],["PROOF_READY","Proof ready"],["CLIENT_APPROVAL","Client approval"],["APPROVED","Approved"],
+  ["ARCHIVE_MASTER","Archive master"],["SPLIT_PLATES","Split plates"],["MIRROR","Mirror"],["STEP_REPEAT","Step & repeat"],
+  ["NAV_PREFLIGHT","Nav preflight"],["EXPORT_SEPS","Export separations"],["NAV_SUBMIT","Nav submit"],["RIP_QUEUED","RIP queued"],
+  ["ENGRAVING","Engraving"],["MEASURE_QC","Measure QC"],["DONE","Done"]
+];
+const IDX = Object.fromEntries(STAGES.map((s,i)=>[s[0],i]));
+const LBL = Object.fromEntries(STAGES);
+
+// ── STAGE EFFORT: manual vs auto ─────────────────────────────────────────────
+const MANUAL_STAGES = new Set([
+  "WAIT_ART",      "PHOTOSHOP",     "ARTPRO_TRAP",
+  "CLIENT_APPROVAL", "NAV_SUBMIT", "QC_COMPARE"
+]);
+const AUTO_STAGES = new Set([
+  "INTAKE", "PARSE", "JOB_CREATED", "ARCHIVE_MASTER", "DONE"
+]);
+function stageEffort(stage){
+  return MANUAL_STAGES.has(stage) ? "manual" : "auto";
+}
+
+// Human-readable reason for each stage — shown on the Stage Policy screen.
+const STAGE_NOTES = {
+  INTAKE:          "PDF / job card lands in the hotfolder",
+  PARSE:           "Card parsed into the XML contract",
+  JOB_CREATED:     "Automation Engine job + state file created",
+  WAIT_ART:        "Waiting for customer artwork to arrive",
+  PREFLIGHT:       "Automated preflight checks",
+  PHOTOSHOP:       "Image prep — pressman validates output",
+  ARTPRO_CLEANUP:  "ArtPro+ preflight + cleanup",
+  ARTPRO_INKMAP:   "Ink map + print sequence",
+  ARTPRO_TRAP:     "Trap / choke review at 400%",
+  ART_EYEMARK:     "Eye mark placement",
+  QC_COMPARE:      "Compare output against approved proof",
+  PROOF_READY:     "Watermarked proof generated",
+  CLIENT_APPROVAL: "Customer sign-off on the proof",
+  APPROVED:        "Approval recorded",
+  ARCHIVE_MASTER:  "Archive the approved master",
+  SPLIT_PLATES:    "Split plates per colour",
+  MIRROR:          "Reverse the print side",
+  STEP_REPEAT:     "Step & repeat layout",
+  NAV_PREFLIGHT:   "Navigator preflight",
+  EXPORT_SEPS:     "1-bit TIFF separations at 2540 dpi",
+  NAV_SUBMIT:      "Submit package to Navigator / RIP hotfolder",
+  RIP_QUEUED:      "RIP accepted the job",
+  ENGRAVING:       "Cylinder engraving",
+  MEASURE_QC:      "Measure cell depth / wall / channel",
+  DONE:            "Complete"
+};
+
+/* ── STAGE GROUPS ───────────────────────────────────────────────────────────
+   Functional groups of stages. Each group becomes its own live-monitor menu
+   item, so an operator only sees the stages their role owns. */
+const GROUPS = [
+  {id:"intake",    label:"Intake",         icon:"📥", stages:["INTAKE","PARSE","JOB_CREATED"]},
+  {id:"artwork",   label:"Artwork",        icon:"🖼", stages:["WAIT_ART"]},
+  {id:"prepress",  label:"ArtPro+",        icon:"🎛", stages:["PREFLIGHT","ARTPRO_CLEANUP","ARTPRO_INKMAP","ARTPRO_TRAP","ART_EYEMARK"]},
+  {id:"imaging",   label:"Photoshop",      icon:"🎨", stages:["PHOTOSHOP"]},
+  {id:"qc",        label:"QC & Proof",     icon:"🔬", stages:["QC_COMPARE","PROOF_READY"]},
+  {id:"cs",        label:"Client Approval",icon:"✍",  stages:["CLIENT_APPROVAL","APPROVED"]},
+  {id:"output",    label:"RIP & Output",   icon:"📤", stages:["ARCHIVE_MASTER","SPLIT_PLATES","MIRROR","STEP_REPEAT","NAV_PREFLIGHT","EXPORT_SEPS","NAV_SUBMIT","RIP_QUEUED"]},
+  {id:"engraving", label:"Engraving",      icon:"⚙",  stages:["ENGRAVING","MEASURE_QC"]}
+];
+const GROUP_OF = {};
+GROUPS.forEach(g=>g.stages.forEach(s=>GROUP_OF[s]=g.id));
+function groupById(id){ return GROUPS.find(g=>g.id===id); }
+
+/* ── ROLES ──────────────────────────────────────────────────────────────────
+   Which menus a signed-in role may see. Supervisor sees everything; every
+   other role is limited to its own stage group(s) plus the shared job tools. */
+const ROLES = {
+  supervisor:{label:"Supervisor",       initials:"SV", all:true},
+  intake:    {label:"Intake / CS",      initials:"IN", views:["jobs","workqueue","stage","audit"], groups:["intake","artwork"]},
+  prepress:  {label:"ArtPro+ Prepress", initials:"AP", views:["jobs","workqueue","stage","audit"], groups:["prepress"]},
+  imaging:   {label:"Photoshop",        initials:"PS", views:["jobs","workqueue","stage","audit"], groups:["imaging"]},
+  qc:        {label:"QC / Proof",       initials:"QC", views:["jobs","exceptions","workqueue","stage","audit"], groups:["qc","cs"]},
+  rip:       {label:"RIP / Output",     initials:"RP", views:["jobs","machines","exceptions","workqueue","stage","audit"], groups:["output"]},
+  engraving: {label:"Engraving",        initials:"EN", views:["jobs","machines","exceptions","workqueue","stage","audit"], groups:["engraving"]}
+};
+
+/* ================= HELPERS ================= */
+const INK = {K:"Black",C:"Cyan",M:"Magenta",Y:"Yellow",W:"White",P:"Spot / Pantone",V:"Varnish",P485:"Pantone 485 C",P300:"Pantone 300 C"};
+const C = (l,n)=>({c:l,n:n||INK[l]||l});
+const BASE = {
+  substrate:"LDPE-White", side:"REVERSE", mirror:"Yes", ruling:"60", mesh:"≈ 150 mesh",
+  angle:"45°", depth:"35 µm", wall:"130°", channel:"Open", cell:"Quadrangular",
+  trap:"0.20 mm", choke:"0.00 mm", lanes:1, repeats:1, eye:"Centre",
+  cyl:{dia:"146.42", circ:"460.00", len:"740.00", eng:"660.00", bore:"89.00", key:"8 × 4 PA"}
+};
+
+const JOBS = [
+ {no:"KG2627070276",name:"TAJ ATTA 5KG",cust:"Printen Enterprise",family:"4C BOPP packaging",
+  stage:"ARTPRO_TRAP",status:"IN_PROGRESS",machine:"Ohio GT",rip:"RIP_500",lpi:"60",mins:38,
+  colors:[C("K"),C("C"),C("M"),C("Y")],
+  params:{...BASE, colors:"4 · K C M Y", mesh:"≈ 150 mesh"},
+  warnings:["Screen ruling not on card — defaulted to 60 LPI"],
+  art:[["XML","KG2627070276_master.xml","4.1 KB"],["XML","CYL1_K.xml","1.9 KB"],["PDF","KG2627070276_clean.pdf","42 MB"]],
+  cylinders:[
+    {id:"OH-01",colour:"K",lpi:60,depth:35,cell:"Quad",angle:45,channel:"Open",status:"DONE",progress:100,warn:[]},
+    {id:"OH-02",colour:"C",lpi:60,depth:35,cell:"Quad",angle:45,channel:"Open",status:"DONE",progress:100,warn:[]},
+    {id:"OH-03",colour:"M",lpi:60,depth:35,cell:"Quad",angle:45,channel:"Open",status:"RUNNING",progress:45,warn:["ruling defaulted 60"]},
+    {id:"OH-04",colour:"Y",lpi:60,depth:35,cell:"Quad",angle:45,channel:"Open",status:"WAITING",progress:0,warn:["ruling defaulted 60"]}
+  ]},
+
+ {no:"KG2627099001",name:"DEMO 9 COLOR",cust:"—",family:"9C trial",
+  stage:"PHOTOSHOP",status:"IN_PROGRESS",machine:"Ohio GT",rip:"RIP_1000",lpi:"90",mins:12,
+  colors:[C("K"),C("C"),C("M"),C("Y"),C("P","Pantone 485 C"),C("P","Pantone 300 C"),C("W","White 1"),C("W","White 2"),C("V")],
+  params:{...BASE, colors:"9 · K C M Y P485 P300 W1 W2 VARN", ruling:"90", mesh:"≈ 100 mesh", substrate:"PET"},
+  warnings:["2 spot colours mapped to Pantone library","White choke ON (2 white cylinders)"],
+  art:[["XML","KG2627099001_master.xml","6.8 KB"],["XML","9 × cylinder XML","—"]],
+  cylinders:[
+    {id:"OH-05",colour:"K",lpi:90,depth:32,cell:"Quad",angle:45,channel:"Open",status:"RUNNING",progress:20,warn:["Pantone mapped"]},
+    {id:"OH-06",colour:"C",lpi:90,depth:32,cell:"Quad",angle:45,channel:"Open",status:"WAITING",progress:0,warn:["Pantone mapped"]},
+    {id:"OH-07",colour:"M",lpi:90,depth:32,cell:"Quad",angle:45,channel:"Open",status:"WAITING",progress:0,warn:["Pantone mapped"]},
+    {id:"OH-08",colour:"Y",lpi:90,depth:32,cell:"Quad",angle:45,channel:"Open",status:"WAITING",progress:0,warn:["Pantone mapped"]},
+    {id:"OH-09",colour:"P485",lpi:90,depth:32,cell:"Quad",angle:45,channel:"Open",status:"WAITING",progress:0,warn:["Pantone mapped"]},
+    {id:"OH-10",colour:"P300",lpi:90,depth:32,cell:"Quad",angle:45,channel:"Open",status:"WAITING",progress:0,warn:["Pantone mapped"]},
+    {id:"OH-11",colour:"W1",lpi:90,depth:32,cell:"Quad",angle:45,channel:"Open",status:"WAITING",progress:0,warn:["White choke ON"]},
+    {id:"OH-12",colour:"W2",lpi:90,depth:32,cell:"Quad",angle:45,channel:"Open",status:"WAITING",progress:0,warn:["White choke ON"]},
+    {id:"OH-13",colour:"V",lpi:90,depth:32,cell:"Quad",angle:45,channel:"Open",status:"WAITING",progress:0,warn:[]}
+  ]},
+
+ {no:"KG2628001122",name:"SUNMICA OAK WOOD",cust:"Merino",family:"Decor laminate",
+  stage:"QC_COMPARE",status:"IN_PROGRESS",machine:"Daetwyler GS 2215",rip:"RIP_2000",lpi:"180",mins:55,
+  colors:[C("P","Pantone 485 C"),C("K"),C("V")],
+  params:{...BASE, colors:"3 · P485 K VARN", substrate:"Sunmica base paper", side:"REVERSE",
+    ruling:"180", mesh:"≈ 200 mesh", angle:"30°", depth:"22 µm", wall:"120°", channel:"Hexagonal",
+    cell:"Hexagonal", trap:"0.10 mm", choke:"0.10 mm"},
+  warnings:["Hexagonal cells — verify CellMaster licence at G5"],
+  art:[["XML","KG2628001122_master.xml","3.9 KB"],["PDF","trapped_180lpi.pdf","61 MB"]],
+  cylinders:[
+    {id:"DA-01",colour:"P485",lpi:180,depth:22,cell:"Hex",angle:30,channel:"Hex",status:"RUNNING",progress:40,warn:["verify CellMaster"]},
+    {id:"DA-02",colour:"K",lpi:180,depth:22,cell:"Hex",angle:30,channel:"Hex",status:"WAITING",progress:0,warn:["verify CellMaster"]},
+    {id:"DA-03",colour:"V",lpi:180,depth:22,cell:"Hex",angle:30,channel:"Hex",status:"WAITING",progress:0,warn:["verify CellMaster"]}
+  ]},
+
+ {no:"KG2628001145",name:"WALLPAPER DAMASK",cust:"Asian Paints",family:"Wallpaper",
+  stage:"CLIENT_APPROVAL",status:"EXCEPTION",machine:"Daetwyler GS 2215",rip:"RIP_2000",lpi:"120",mins:130,
+  colors:[C("K"),C("C"),C("M"),C("Y"),C("P","Pantone 485 C"),C("V")],
+  params:{...BASE, colors:"6 · K C M Y P485 VARN", substrate:"Wallpaper base", side:"SURFACE",
+    mirror:"No", ruling:"120", mesh:"≈ 140 mesh", angle:"40°", depth:"26 µm",
+    channel:"Open/Hybrid", cell:"Hybrid AM/FM", trap:"0.12 mm", choke:"0.15 mm", lanes:2},
+  warnings:["Client rejected — colour 4 too dark on emboss"],
+  art:[["XML","KG2628001145_master.xml","5.2 KB"],["PDF","proof_v2.pdf","18 MB"]],
+  cylinders:[
+    {id:"DA-04",colour:"K",lpi:120,depth:26,cell:"Hybrid",angle:40,channel:"Hybrid",status:"WAITING",progress:0,warn:["client reject P485"]},
+    {id:"DA-05",colour:"C",lpi:120,depth:26,cell:"Hybrid",angle:40,channel:"Hybrid",status:"WAITING",progress:0,warn:["client reject P485"]},
+    {id:"DA-06",colour:"M",lpi:120,depth:26,cell:"Hybrid",angle:40,channel:"Hybrid",status:"WAITING",progress:0,warn:["client reject P485"]},
+    {id:"DA-07",colour:"Y",lpi:120,depth:26,cell:"Hybrid",angle:40,channel:"Hybrid",status:"WAITING",progress:0,warn:["client reject P485"]},
+    {id:"DA-08",colour:"P485",lpi:120,depth:26,cell:"Hybrid",angle:40,channel:"Hybrid",status:"EXCEPTION",progress:0,warn:["client reject — too dark"]},
+    {id:"DA-09",colour:"V",lpi:120,depth:26,cell:"Hybrid",angle:40,channel:"Hybrid",status:"WAITING",progress:0,warn:["client reject P485"]}
+  ]},
+
+ {no:"KG2628001188",name:"LABEL COSMETIC",cust:"Uflex",family:"Labels 100 LPI",
+  stage:"ENGRAVING",status:"IN_PROGRESS",machine:"Ohio GT",rip:"RIP_1000",lpi:"100",mins:182,
+  colors:[C("K"),C("C"),C("M"),C("Y"),C("W","White")],
+  params:{...BASE, colors:"5 · K C M Y WHITE", substrate:"PET", side:"SURFACE", mirror:"No",
+    ruling:"100", mesh:"≈ 120 mesh", angle:"37.5°", depth:"30 µm", trap:"0.15 mm", choke:"0.15 mm"},
+  warnings:[],
+  art:[["XML","KG2628001188_master.xml","4.4 KB"],["TIFF","5 × 1-bit TIFF","—"]],
+  cylinders:[
+    {id:"OH-14",colour:"K",lpi:100,depth:30,cell:"Quad",angle:37.5,channel:"Open",status:"WAITING",progress:0,warn:[]},
+    {id:"OH-15",colour:"C",lpi:100,depth:30,cell:"Quad",angle:37.5,channel:"Open",status:"WAITING",progress:0,warn:[]},
+    {id:"OH-16",colour:"M",lpi:100,depth:30,cell:"Quad",angle:37.5,channel:"Open",status:"WAITING",progress:0,warn:[]},
+    {id:"OH-17",colour:"Y",lpi:100,depth:30,cell:"Quad",angle:37.5,channel:"Open",status:"WAITING",progress:0,warn:[]},
+    {id:"OH-18",colour:"W",lpi:100,depth:30,cell:"Quad",angle:37.5,channel:"Open",status:"EXCEPTION",progress:0,warn:["white choke on PET"]}
+  ]},
+
+ {no:"KG2628001201",name:"REPEAT · KG2627070276",cust:"Printen Enterprise",family:"Repeat",
+  stage:"STEP_REPEAT",status:"IN_PROGRESS",machine:"Ohio GT",rip:"RIP_500",lpi:"60",mins:18,
+  colors:[C("K"),C("C"),C("M"),C("Y")],
+  params:{...BASE, colors:"4 · K C M Y", substrate:"LDPE-White"},
+  warnings:[],
+  art:[["PDF","archived_master.pdf","41 MB"]],
+  cylinders:[
+    {id:"OH-19",colour:"K",lpi:60,depth:35,cell:"Quad",angle:45,channel:"Open",status:"WAITING",progress:0,warn:[]},
+    {id:"OH-20",colour:"C",lpi:60,depth:35,cell:"Quad",angle:45,channel:"Open",status:"WAITING",progress:0,warn:[]},
+    {id:"OH-21",colour:"M",lpi:60,depth:35,cell:"Quad",angle:45,channel:"Open",status:"WAITING",progress:0,warn:[]},
+    {id:"OH-22",colour:"Y",lpi:60,depth:35,cell:"Quad",angle:45,channel:"Open",status:"WAITING",progress:0,warn:[]}
+  ]},
+
+ {no:"KG2628001244",name:"NEW CARD RECEIVED",cust:"—",family:"Unclassified",
+  stage:"INTAKE",status:"IN_PROGRESS",machine:"—",rip:"—",lpi:"—",mins:4,
+  colors:[],
+  params:{...BASE, colors:"—", substrate:"—", side:"—"},
+  warnings:["No artwork yet"],
+  art:[["PDF","card.pdf","310 KB"]],
+  cylinders:[]},
+
+ {no:"KG2628001233",name:"LAMINATE STONE",cust:"Merino",family:"Decor laminate",
+  stage:"DONE",status:"DONE",machine:"Daetwyler GS 2215",rip:"RIP_2000",lpi:"160",mins:245,
+  colors:[C("P","Pantone 485 C"),C("K"),C("C"),C("V")],
+  params:{...BASE, colors:"4 · P485 K C VARN", substrate:"Sunmica base paper", side:"REVERSE",
+    ruling:"160", mesh:"≈ 180 mesh", angle:"35°", depth:"23 µm", cell:"Elongated", channel:"Elongated",
+    trap:"0.10 mm", choke:"0.10 mm"},
+  warnings:[],
+  art:[["XML","KG2628001233_master.xml","4.0 KB"],["TIFF","4 × 1-bit TIFF","—"],["PDF","proof_approved.pdf","22 MB"]],
+  cylinders:[
+    {id:"DA-10",colour:"P485",lpi:160,depth:23,cell:"Elongated",angle:35,channel:"Elongated",status:"DONE",progress:100,warn:[]},
+    {id:"DA-11",colour:"K",lpi:160,depth:23,cell:"Elongated",angle:35,channel:"Elongated",status:"DONE",progress:100,warn:[]},
+    {id:"DA-12",colour:"C",lpi:160,depth:23,cell:"Elongated",angle:35,channel:"Elongated",status:"DONE",progress:100,warn:[]},
+    {id:"DA-13",colour:"V",lpi:160,depth:23,cell:"Elongated",angle:35,channel:"Elongated",status:"DONE",progress:100,warn:[]}
+  ]}
+];
+
+const COL_C = {K:"#2b3244",C:"#22d3ee",M:"#e879f9",Y:"#fde047",W:"#f1f5f9",P:"#a78bfa",V:"#f59e0b",P485:"#a78bfa",P300:"#a78bfa",W1:"#f1f5f9",W2:"#f1f5f9"};
+const statusLabel = s => ({RUNNING:"run",DONE:"done",WAITING:"wait",EXCEPTION:"exception"}[s]||s.toLowerCase());
+const fmtTime = m => `${String(Math.floor(m/60)).padStart(2,"0")}:${String(m%60).padStart(2,"0")}`;
+const elapsed = m => m<60 ? m+"m" : Math.floor(m/60)+"h "+String(m%60).padStart(2,"0")+"m";
+const esc = s => String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const chip = c => `<span class="chip chip-${esc(c.c)}" title="${esc(c.n||c.c)}" style="background:${COL_C[c.c]||"#444"};color:${["#fde047","#f1f5f9"].includes(COL_C[c.c])?"#000":"#fff"}">${esc(c.c)}</span>`;
+const stageLabel = k => LBL[k] || k;
+function haystack(j){
+  return [j.no,j.name,j.cust,j.family,j.machine,j.rip,j.lpi,j.stage,stageLabel(j.stage),j.status,
+    j.colors.map(c=>c.c+" "+c.n).join(" "),j.warnings.join(" "),j.art.map(a=>a[1]).join(" "),
+    j.params.substrate,j.params.cell].join(" ").toLowerCase();
+}
+function tokens(q){ return q.toLowerCase().split(/\s+/).filter(Boolean); }
+function matches(j,q){
+  const t = tokens(q); if(!t.length) return true;
+  const h = haystack(j);
+  return t.every(x=>h.includes(x));
+}
+function hl(text,q){
+  const s = String(text); if(!q.trim()) return esc(s);
+  if(!q) return esc(s);
+  // Per-token highlighting using simple indexOf (no regex)
+  let result = esc(s);
+  const terms = q.split(/[,\s]+/).filter(t=>t.trim());
+  terms.forEach(term=>{
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+    let lower = result.toLowerCase();
+    let idx = lower.indexOf(term.toLowerCase());
+    while(idx !== -1){
+      // Replace the found term, preserving original case in result
+      const originalSegment = result.substring(idx, idx + term.length);
+      result = result.substring(0, idx) + `<mark>${originalSegment}</mark>` + result.substring(idx + term.length);
+      lower = lower.substring(0, idx) + ' '.repeat(term.length) + lower.substring(idx + term.length);
+      idx = lower.indexOf(term.toLowerCase(), idx + 1);
+    }
+  });
+  return result;
+}
+/* Next stage helpers — returns the key / label of the stage after the current one */
+function nextStageKey(j){
+  const i = IDX[j.stage];
+  if(i == null || i >= STAGES.length - 1) return null;
+  return STAGES[i + 1][0];
+}
+function nextStage(j){
+  const k = nextStageKey(j);
+  return k ? LBL[k] : null;
+}
+
+function stageState(j,i){
+  const cur = IDX[j.stage];
+  if(j.status==="DONE") return "done";
+  if(i < cur) return "done";
+  if(i > cur) return "pend";
+  return j.status==="EXCEPTION" ? "fail" : "run";
+}
+function progress(j){
+  if(j.status==="DONE") return 100;
+  return Math.round(IDX[j.stage]/(STAGES.length-1)*100);
+}
+function statusPill(j, small){
+  const cls = j.status==="EXCEPTION" ? "t-red" : j.status==="DONE" ? "t-grn" : "t-cy";
+  const txt = j.status==="EXCEPTION" ? "EXCEPTION" : j.status==="DONE" ? "DONE" : "RUNNING";
+  return `<span class="tag ${cls}">${txt}</span>`;
+}
+function cylStatusPill(s){
+  return `<span class="status ${statusLabel(s)}">${s}</span>`;
+}
+
+/* ================= STATE ================= */
+const state = {
+  view:"jobs", jview:"table", q:"", machine:"", family:"", warn:false, exc:false,
+  sort:{key:"no",dir:-1}, rIndex:-1, currentJob:null, subTab:"overview",
+  detailIndex:0, mode:"DEV", role:"supervisor", stageGroup:"intake", audit:[]
+};
+const $ = (s,r=document)=>r.querySelector(s);
+const $$ = (s,r=document)=>[...r.querySelectorAll(s)];
+
+/* ================= FILTERED DATA ================= */
+function filteredJobs(){
+  return JOBS.filter(j =>
+    matches(j,state.q) &&
+    (!state.machine || j.machine===state.machine) &&
+    (!state.family  || j.family===state.family) &&
+    (!state.warn || j.warnings.length>0) &&
+    (!state.exc  || j.status==="EXCEPTION")
+  );
+}
+function visibleJobs(){
+  return filteredJobs().filter(j =>
+    state.view !== "workqueue" ||
+    stageEffort(j.stage)==="manual" && j.status!=="DONE"
+  );
+}
+
+/* ================= RENDER: JOBS TABLE ================= */
+const JCOLS = [
+  ["no","Job"],["name","Name / customer"],["colors","Colours"],["machine","Machine"],
+  ["rip","RIP"],["lpi","LPI"],["stage","Stage"],["type","Effort"],["mins","Elapsed"],["status","Status"]
+];
+function renderJobsTable(){
+  const head = $("#jhead");
+  head.innerHTML = JCOLS.map(([k,label])=>
+    `<th data-k="${k}" class="${state.sort.key===k?"on":""}">${label}<span class="ar">${state.sort.key===k?(state.sort.dir>0?"▲":"▼"):"↕"}</span></th>`
+  ).join("");
+  $$("th",head).forEach(th=>th.onclick=()=>{
+    const k=th.dataset.k;
+    if(state.sort.key===k) state.sort.dir*=-1; else state.sort={key:k,dir:1};
+    renderJobsTable();
+  });
+
+  const arr = visibleJobs().slice().sort((a,b)=>{
+    const k = state.sort.key, d = state.sort.dir;
+    if(k==="status"){ const r=s=>s==="EXCEPTION"?0:s==="IN_PROGRESS"?1:2; return (r(a.status)-r(b.status))*d; }
+    if(k==="colors") return (a.colors.length-b.colors.length)*d;
+    if(k==="lpi") return ((parseInt(a.lpi)||0)-(parseInt(b.lpi)||0))*d;
+    if(k==="type") return (stageEffort(a.stage)==="manual" && stageEffort(b.stage)==="auto"?-1:(stageEffort(a.stage)==="auto" && stageEffort(b.stage)==="manual"?1:0))*d;
+    if(k==="mins") return (a.mins-b.mins)*d;
+    if(typeof a[k]==="string") return a[k].localeCompare(b[k])*d;
+    return (a[k]-b[k])*d;
+  });
+
+  const body = $("#jbody");
+  body.innerHTML = arr.map(j=>`<tr data-job="${j.no}">
+    <td class="mono">${hl(j.no,state.q)}</td>
+    <td class="nm"><b>${hl(j.name,state.q)}</b><span>${hl(j.cust,state.q)} · ${hl(j.family,state.q)}</span></td>
+    <td class="cols-cell">${j.colors.length
+      ? `<span class="chiprow">${j.colors.map(chip).join("")}</span><span class="cnt">${j.colors.length}</span>`
+      : '<span style="color:#5b6d8c">—</span>'}</td>
+    <td>${esc(j.machine)}</td>
+    <td class="mono">${esc(j.rip)}</td>
+    <td class="mono">${esc(j.lpi)}</td>
+    <td>${esc(stageLabel(j.stage))}</td>
+    <td><span class="tag ${stageEffort(j.stage)==="manual"?"t-amb":"t-cy"}">${stageEffort(j.stage)==="manual"?"MANUAL":"AUTO"}</span></td>
+    <td class="mono">${elapsed(j.mins)}</td>
+    <td>${j.status==="EXCEPTION"?'<span class="tag t-red">EXCEPTION</span>':j.status==="DONE"?'<span class="tag t-grn">DONE</span>':'<span class="tag t-cy">RUNNING</span>'}</td>
+  </tr>`).join("");
+
+  $$("tr[data-job]",body).forEach(tr=>tr.onclick=()=>openJobDetail(tr.dataset.job));
+
+  $("#jempty").innerHTML = visibleJobs().length ? "" :
+    `<div class="nojobs"><b>No jobs match</b><div><button class="btn" onclick="clearAll()">Clear all</button></div></div>`;
+}
+/* ================= RENDER: JOBS CARD BOARD ================= */
+function renderJobsBoard(){
+  const board = $("#jobsBoard"); if(!board) return;
+  const arr = visibleJobs();
+  if(!arr.length){
+    board.innerHTML = `<div class="nojobs"><b>No jobs match</b><div><button class="btn" onclick="clearAll()">Clear all</button></div></div>`;
+    return;
+  }
+  board.innerHTML = arr.map(j=>{
+    const eff = stageEffort(j.stage);
+    const nx = nextStage(j);
+    return `<button class="jcard" data-job="${j.no}">
+      <div class="jc-top"><span class="mono">${hl(j.no,state.q)}</span>${statusPill(j)}</div>
+      <div class="jc-name">${hl(j.name,state.q)}</div>
+      <div class="jc-sub">${hl(j.cust,state.q)} · ${hl(j.family,state.q)}</div>
+      <div class="jc-meta">
+        <span class="tag ${eff==="manual"?"t-amb":"t-cy"}">${eff==="manual"?"MANUAL":"AUTO"}</span>
+        <span>${esc(stageLabel(j.stage))}</span>
+      </div>
+      <div class="jc-foot"><span>${esc(j.machine)}</span><span>${elapsed(j.mins)}</span></div>
+      <div class="jc-next">${nx?`next → ${esc(nx)}`:"complete"}</div>
+    </button>`;
+  }).join("");
+  $$(".jcard",board).forEach(b=>b.onclick=()=>openJobDetail(b.dataset.job));
+}
+
+function refilter(){
+  renderJobsTable();
+  renderJobsBoard();
+  updateJobCounts();
+}
+function updateJobCounts(){
+  const n = visibleJobs().length;
+  const total = JOBS.length;
+  const f = state.q||state.machine||state.family||state.warn||state.exc;
+  $("#jcount").innerHTML = f?`Showing <b>${n}</b> of ${total} jobs · <span style="color:#fbbf24">filtered</span>`:`Showing <b>${n}</b> of ${total} jobs`;
+  $("#navJobsCount").textContent = filteredJobs().length;
+  const wq = filteredJobs().filter(j=>j.status!=="DONE" && stageEffort(j.stage)==="manual" && roleAllowedStage(j.stage)).length;
+  $("#navWorkQueueCount").textContent = wq;
+}
+function setJView(v){
+  state.jview = v;
+  $("#jobsTableWrap").hidden = v!=="table";
+  $("#jobsCardsWrap").hidden = v!=="cards";
+  $("#jbtn-table").classList.toggle("on", v==="table");
+  $("#jbtn-cards").classList.toggle("on", v==="cards");
+  if(v==="cards") renderJobsBoard();
+}
+$("#jbtn-table").onclick=()=>setJView("table");
+$("#jbtn-cards").onclick=()=>setJView("cards");
+$("#f-machine").onchange=e=>{ state.machine=e.target.value; refilter(); };
+$("#f-family").onchange=e=>{ state.family=e.target.value; refilter(); };
+$("#f-warn").onclick=e=>{ state.warn=!state.warn; e.target.classList.toggle("on",state.warn); refilter(); };
+$("#f-exc").onclick=e=>{ state.exc=!state.exc; e.target.classList.toggle("on",state.exc); e.target.classList.toggle("red",state.exc); refilter(); };
+$("#f-clear").onclick=clearAll;
+
+function clearAll(){
+  state.q=""; state.machine=""; state.family=""; state.warn=false; state.exc=false;
+  $("#q").value=""; $("#f-machine").value=""; $("#f-family").value="";
+  $("#f-warn").classList.remove("on"); $("#f-exc").classList.remove("on");
+  $("#searchbox").classList.remove("has"); closeResults();
+  renderJobsTable(); renderJobsBoard(); updateJobCounts();
+}
+window.clearAll = clearAll;
+
+/* ================= SEARCH ================= */
+function renderResults(){
+  const res = $("#res"); const q = state.q.trim();
+  if(!q){ res.hidden=true; return; }
+  const found = JOBS.filter(j=>matches(j,q)).slice(0,8);
+  res.hidden=false;
+  res.innerHTML = `
+    <div class="rhead">${found.length} job${found.length!==1?"s":""} found</div>
+    ${found.map((j,i)=>`<button class="rrow ${i===state.rIndex?"sel":""}" data-job="${j.no}"><span class="rno">${esc(j.no,q)}</span><span class="rn"><b>${esc(j.name,q)}</b><span>${esc(j.cust,q)} · ${esc(j.family,q)} · ${j.colors.length} cyl</span></span>${statusPill(j,true)}</button>`).join("")}
+    <div class="rfoot"><span><kbd>↑↓</kbd> nav</span><span><kbd>Enter</kbd> open</span><span><kbd>Esc</kbd> close</span></div>`;
+  $$(".rrow",res).forEach(b=>b.onclick=()=>{ openJobDetail(b.dataset.job); closeResults(); });
+}
+function closeResults(){ $("#res").hidden=true; state.rIndex=-1; }
+function setSearch(v){
+  state.q=v; $("#q").value=v; $("#searchbox").classList.toggle("has",!!v);
+  state.rIndex = v.trim()?0:-1; renderResults(); renderJobsTable(); updateJobCounts();
+}
+const qEL=$("#q");
+qEL.addEventListener("input",()=>setSearch(qEL.value));
+qEL.addEventListener("focus",()=>{if(state.q)renderResults();});
+qEL.addEventListener("keydown",e=>{
+  const found = JOBS.filter(j=>matches(j,state.q));
+  if(e.key==="ArrowDown"){e.preventDefault();state.rIndex=Math.min(state.rIndex+1,Math.min(found.length,8)-1);renderResults();}
+  else if(e.key==="ArrowUp"){e.preventDefault();state.rIndex=Math.max(state.rIndex-1,0);renderResults();}
+  else if(e.key==="Enter"){e.preventDefault();const p=found[state.rIndex>=0?state.rIndex:0];if(p){openJobDetail(p.no);closeResults();qEL.blur();}}
+  else if(e.key==="Escape"){closeResults();qEL.blur();}
+});
+document.addEventListener("click",e=>{if(!e.target.closest(".searchwrap"))closeResults();});
+document.addEventListener("keydown",e=>{if(e.key==="/"&&document.activeElement!==qEL){e.preventDefault();qEL.focus();qEL.select();}if(e.key==="Escape"&&document.activeElement===qEL){closeResults();qEL.blur();}});
+$("#clr").onclick=()=>{clearAll();qEL.focus();};
+
+/* ================= OPEN JOB DETAIL ================= */
+function openJobDetail(no){
+  const j = JOBS.find(x=>x.no===no); if(!j) return;
+  state.currentJob = j;
+  state.detailIndex = filteredJobs().findIndex(x=>x.no===no);
+  state.subTab = "overview";
+  showView("job-detail");
+  renderDetail(j);
+}
+function renderDetail(j){
+  const vis = filteredJobs();
+  const pos = vis.findIndex(x=>x.no===j.no);
+  $("#detailPos").textContent = pos>=0 ? `${pos+1} / ${vis.length}` : "";
+  $("#d-no").textContent = j.no;
+  $("#d-name").textContent = j.name + (j.cust!=="—" ? "  ·  "+j.cust : "");
+  $("#d-cs").innerHTML = `
+    ${j.status==="EXCEPTION"?'<span class="tag t-red">EXCEPTION</span>':j.status==="DONE"?'<span class="tag t-grn">DONE</span>':'<span class="tag t-cy">IN PROGRESS</span>'}
+    <span><b>Stage</b> ${stageLabel(j.stage)}</span>
+    <span><b>Family</b> ${esc(j.family)}</span>
+    <span><b>Elapsed</b> ${elapsed(j.mins)}</span>
+    <span><b>Machine</b> ${esc(j.machine)}</span>`;
+
+  const eff = stageEffort(j.stage);
+  const done = j.status === "DONE";
+  const nx = nextStage(j);
+  $("#d-next").innerHTML = done
+    ? `<span>✓</span><span><b>Complete</b> — all ${STAGES.length} stages finished.</span><span class="idx">${STAGES.length} / ${STAGES.length}</span>`
+    : eff === "manual"
+      ? `<span>●</span><span><b>Manual stage:</b> ${esc(stageLabel(j.stage))} — needs operator validation.${nx?` Next: <b>${esc(nx)}</b>.`:""}</span><span class="idx">${IDX[j.stage]+1} / ${STAGES.length}</span>`
+      : `<span>▸</span><span><b>Auto stage:</b> ${esc(stageLabel(j.stage))} — advancing in the background.${nx?` Next: <b>${esc(nx)}</b>.`:""}</span><span class="idx">${IDX[j.stage]+1} / ${STAGES.length}</span>`;
+
+  // Push / Skip buttons reflect the current stage type
+  const pushBtn = $("#detailPush"), skipBtn = $("#detailSkip");
+  if(pushBtn){
+    pushBtn.disabled = done || eff !== "manual";
+    pushBtn.textContent = done ? "Complete" : eff === "manual" ? "Push Forward ▸" : "Auto-advancing…";
+    pushBtn.title = eff === "manual" ? "Advance this job to the next stage" : "This stage advances automatically";
+  }
+  if(skipBtn) skipBtn.style.display = (eff === "manual" && !done) ? "" : "none";
+
+  const p = j.params;
+  const cells = [
+    ["Substrate",esc(p.substrate)],["Print side / mirror",`${esc(p.side)} <small>· mirror ${esc(p.mirror)}</small>`],
+    ["Ink sequence",esc(p.colors)],["Screen ruling",`${esc(p.ruling)} LPI <small>${esc(p.mesh||"")}</small>`],
+    ["Cell geometry",`${esc(p.cell)} <small>· ${esc(p.angle)} · ${esc(p.depth)}</small>`],
+    ["Wall / channel",`${esc(p.wall)} <small>· ${esc(p.channel)}</small>`],
+    ["Trapping",`${esc(p.trap)} <small>· white choke ${esc(p.choke)}</small>`],
+    ["Layout",`${p.lanes} lane · ${p.repeats} rep <small>· eye ${esc(p.eye)}</small>`],
+    ["Cylinder Ø / circ",`${esc(p.cyl.dia)} mm <small>· ${esc(p.cyl.circ)} mm</small>`],
+    ["Engrave W / cyl L",`${esc(p.cyl.eng)} mm <small>· ${esc(p.cyl.len)} mm</small>`],
+    ["Bore / keyway",`${esc(p.cyl.bore)} mm <small>· ${esc(p.cyl.key)}</small>`],
+    ["Machine / RIP",`${esc(j.machine)} <small>· ${esc(j.rip)}</small>`]
+  ];
+  $("#d-params").innerHTML = cells.map(([k,v])=>`<div class="pcell"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
+  $("#d-art").innerHTML = j.art.map(([t,n,s])=>`<div class="art"><span class="ic">${t}</span>${esc(n)}<span class="sz">${esc(s)}</span></div>`).join("") || `<div class="art" style="color:#5b6d8c">No artifacts yet</div>`;
+  $("#d-art-all").innerHTML = j.art.map(([t,n,s])=>`<div class="art"><span class="ic">${t}</span>${esc(n)}<span class="sz">${esc(s)}</span></div>`).join("") || `<div class="art" style="color:#5b6d8c">No artifacts yet</div>`;
+
+  $("#d-prog").textContent = `${IDX[j.stage]+1} of ${STAGES.length} stages`;
+  const TIMES = ["10:00","10:00","10:00","10:12","10:14","10:18","10:20","10:21","10:22","10:26","10:31","10:40","10:55","11:04","11:06","11:14","11:16","11:22","11:28","11:33","11:35","11:36","11:58","12:20","12:24"];
+  $("#d-timeline").innerHTML = STAGES.map(([k,label],i)=>{
+    const st = stageState(j,i);
+    const manual = MANUAL_STAGES.has(k);
+    const note = st==="run"?"in progress…":st==="fail"?"stopped — routed to exception queue":st==="done"?"":"waiting";
+    const badge = `<span class="tag ${manual?"t-amb":"t-cy"}" style="margin-left:6px;font-size:8.5px;padding:1px 5px">${manual?"MANUAL":"AUTO"}</span>`;
+    return `<div class="trow ${st}"><div class="rail"><span class="tdot"></span></div><div><div class="st">${label}${badge}</div><div class="nt">${note}</div></div><div class="tm">${st==="pend"?"—":TIMES[i]}</div></div>`;
+  }).join("");
+  $("#d-warn").innerHTML = j.warnings.length ? j.warnings.map(w=>`<div class="warnbox"><span>⚠</span><span>${esc(w)}</span></div>`).join("") : "";
+
+  // Cylinders sub-tab
+  $("#cylCount").textContent = j.cylinders?.length||0;
+  $("#cylBody").innerHTML = (j.cylinders||[]).map(c=>`<tr data-cyl="${c.id}" style="cursor:pointer">
+    <td class="mono">${esc(c.id)}</td><td>${chip({c:c.colour})} ${esc(c.colour)}</td>
+    <td class="mono">${c.lpi}</td><td class="mono">${c.depth} µm</td>
+    <td><span class="cell-tag">${esc(c.cell)}</span></td>
+    <td class="mono">${c.angle}°</td><td>${esc(c.channel)}</td>
+    <td>${cylStatusPill(c.status)}</td><td>${c.progress}%</td>
+  </tr>`).join("");
+  $$("#cylBody tr").forEach(tr=>tr.onclick=()=>openCylinderDrawer(j, tr.dataset.cyl));
+
+  // Compare sub-tab
+  $("#compAuto").innerHTML = [
+    ["Screen ruling",`${p.ruling} LPI`],["Cell depth",`${p.cyl?p.cyl.depth:p.depth||"35 µm"}`],
+    ["Cell geometry",p.cell],["Cell angle",p.angle],["Channel",p.channel],
+    ["Trap width",p.trap],["White choke",p.choke],["Lanes",p.lanes],["Repeats",p.repeats]
+  ].map(([k,v])=>`<div class="row"><span class="k">${k}</span><span class="v">${v}</span></div>`).join("");
+  $("#compManual").innerHTML = [
+    ["Screen ruling","60 LPI (was 180)"],["Cell depth","35 µm"],["Cell geometry","Quad (was Hex)"],
+    ["Cell angle","45°"],["Channel","Open"],["Trap width","0.20 mm"],["White choke","0.00 mm"],
+    ["Lanes","1"],["Repeats","1"]
+  ].map(([k,v])=>`<div class="row ${v.includes("was")?"diff":""}"><span class="k">${k}</span><span class="v">${v}</span></div>`).join("");
+
+  // Sub-tab wiring
+  $$(".subtab").forEach(t=>t.classList.toggle("on",t.dataset.sub==="overview"));
+  $$(".subpanel").forEach(p=>p.hidden=true);
+  $("#sp-overview").hidden=false;
+}
+$$(".subtab").forEach(t=>t.onclick=()=>{
+  state.subTab = t.dataset.sub;
+  $$(".subtab").forEach(x=>x.classList.toggle("on",x.dataset.sub===state.subTab));
+  $$(".subpanel").forEach(p=>p.hidden=true);
+  $("#sp-"+state.subTab).hidden=false;
+});
+
+$("#detailBack").onclick=()=>showView("jobs");
+$("#detailPrev").onclick=()=>{const v=filteredJobs();if(!v.length)return;let i=state.detailIndex-1;if(i<0)i=v.length-1;openJobDetail(v[i].no);};
+$("#detailNext").onclick=()=>{const v=filteredJobs();if(!v.length)return;let i=(state.detailIndex+1)%v.length;openJobDetail(v[i].no);}
+
+/* ================= CYLINDER DRAWER ================= */
+function openCylinderDrawer(job, cylId){
+  const c = job.cylinders.find(x=>x.id===cylId); if(!c) return;
+  $("#dwTitle").textContent = `${cylId}  ·  ${job.name}  ·  ${c.colour}`;
+  $("#dwBody").innerHTML = `
+    <div class="drawer-section"><h4>Identification</h4>
+      <div class="drawer-grid">
+        <div class="item"><div class="k">Cylinder ID</div><div class="v mono">${esc(cylId)}</div></div>
+        <div class="item"><div class="k">Job</div><div class="v">${esc(job.no)} — ${esc(job.name)}</div></div>
+        <div class="item"><div class="k">Customer</div><div class="v">${esc(job.cust)}</div></div>
+        <div class="item"><div class="k">Colour</div><div class="v">${chip({c:c.colour})} ${esc(c.colour)}</div></div>
+        <div class="item"><div class="k">Status</div><div class="v">${cylStatusPill(c.status)}</div></div>
+        <div class="item"><div class="k">Progress</div><div class="v">${c.progress}%</div></div>
+      </div></div>
+    <div class="drawer-section"><h4>Engraving parameters</h4>
+      <div class="drawer-grid">
+        <div class="item"><div class="k">Screen ruling</div><div class="v">${c.lpi} LPI</div></div>
+        <div class="item"><div class="k">Cell depth</div><div class="v">${c.depth} µm</div></div>
+        <div class="item"><div class="k">Cell geometry</div><div class="v">${esc(c.cell)}</div></div>
+        <div class="item"><div class="k">Cell angle</div><div class="v">${c.angle}°</div></div>
+        <div class="item"><div class="k">Channel type</div><div class="v">${esc(c.channel)}</div></div>
+      </div></div>
+    ${c.warn&&c.warn.length?`<div class="drawer-section"><h4>Warnings <span class="cnt">${c.warn.length}</span></h4><div class="drawer-grid"><div class="item full">${c.warn.map(w=>`<div style="margin:4px 0;padding:6px 8px;background:#221902;border:1px solid #5c420a;border-radius:6px;color:#fcd34d;font-size:11px">⚠ ${esc(w)}</div>`).join("")}</div></div></div>`:""}
+    <div class="drawer-section"><h4>Stage timeline</h4>
+      <div style="display:flex;flex-direction:column;gap:6x">
+        ${["INTAKE","PARSE","JOB_CREATED","WAIT_ART","PREFLIGHT","PHOTOSHOP","ARTPRO_CLEANUP","ARTPRO_INKMAP","ARTPRO_TRAP","ART_EYEMARK"].map((k,i)=>`<div class="dt-row ${i<8?"done":i===8&&c.status!=="WAITING"?"run":i===8?"pending":"pending"}"><div class="rail"><span class="dt-dot"></span></div><div><div class="st">${k}</div><div class="nt">${i<8?"completed":i===8?"in progress":"waiting"}</div></div><div class="tm">${i<8?"06:"+String(10+i).padStart(2,"0"):"—"}</div></div>`).join("")}
+      </div></div>`;
+  $("#drawer").classList.add("open");
+  $("#drawerBackdrop").classList.add("show");
+}
+function closeDrawer(){ $("#drawer").classList.remove("open"); $("#drawerBackdrop").classList.remove("show"); }
+$("#dwClose").onclick=closeDrawer;
+$("#drawerBackdrop").onclick=closeDrawer;
+document.addEventListener("keydown",e=>{if(e.key==="Escape"){closeDrawer();closeResults();}});
+
+/* ================= WORK QUEUE ================= */
+function isWaiting(j){ return j.status!=="DONE" && stageEffort(j.stage)==="manual"; }
+function roleAllowedStage(stage){
+  const role = ROLES[state.role] || ROLES.supervisor;
+  return role.all || (role.groups||[]).includes(GROUP_OF[stage]);
+}
+function workQueueJobs(){ return filteredJobs().filter(j=>isWaiting(j) && roleAllowedStage(j.stage)); }
+
+function renderWorkQueue(){
+  const container = $("#workQueue"); if(!container) return;
+  const list = workQueueJobs();
+  const auto = JOBS.filter(j=>j.status!=="DONE" && stageEffort(j.stage)!=="manual" && roleAllowedStage(j.stage)).length;
+  const exc = JOBS.filter(j=>j.status==="EXCEPTION" && roleAllowedStage(j.stage)).length;
+  const oldest = list.length ? Math.max(...list.map(j=>j.mins)) : 0;
+
+  const setTxt = (id,val)=>{ const el=$(id); if(el) el.textContent = val; };
+  setTxt("#wqKpiManual", list.length);
+  setTxt("#wqKpiAuto", auto);
+  setTxt("#wqKpiExc", exc);
+  setTxt("#wqKpiAge", list.length ? elapsed(oldest) : "—");
+  const navBadge = $("#navWorkQueueCount"); if(navBadge) navBadge.textContent = list.length;
+
+  if(!list.length){
+    container.innerHTML = `<div class="qempty">✓ No jobs waiting on a manual stage.<br><span style="font-size:11px">Auto stages are advancing in the background.</span></div>`;
+    return;
+  }
+
+  container.innerHTML = list.map(j=>{
+    const eff = stageEffort(j.stage);
+    return `<div class="qrow" data-job="${j.no}">
+      <div class="qmain">
+        <div class="qjob">${esc(j.no)} · ${esc(j.name)}</div>
+        <div class="qsub">${esc(j.cust)} · ${esc(j.family)} · ${esc(j.machine)}</div>
+      </div>
+      <div class="qstage ${eff}">${esc(stageLabel(j.stage))}</div>
+      <div class="qage">${elapsed(j.mins)}</div>
+      <div class="qactions">
+        <button class="btn pri" data-action="push" data-job="${j.no}" title="Advance this job to the next stage">Push ▸</button>
+        <button class="btn ghost" data-action="open" data-job="${j.no}">Open</button>
+      </div>
+    </div>`;
+  }).join("");
+
+  $$(".qrow", container).forEach(row=>{
+    row.onclick = e=>{ if(e.target.closest("button")) return; openJobDetail(row.dataset.job); };
+  });
+  $$("button[data-action]", container).forEach(b=>{
+    b.onclick = e=>{
+      e.stopPropagation();
+      const no = b.dataset.job;
+      if(b.dataset.action === "open") openJobDetail(no);
+      else advanceJob(no, "push");
+    };
+  });
+}
+
+/* Move a job to the next stage. In production this writes the AE job state file;
+   here we mutate the in-memory mock and repaint the UI. */
+function advanceJob(jobNo, action){
+  const job = JOBS.find(x=>x.no===jobNo); if(!job) return;
+  const i = IDX[job.stage];
+  if(i == null || i >= STAGES.length - 1){ toast("Already at the final stage"); return; }
+
+  const fromKey = job.stage;
+  const [toKey, toLabel] = STAGES[i+1];
+  job.stage = toKey;
+  job.mins = 0;
+  if(toKey === "DONE") job.status = "DONE";
+  else if(job.status === "EXCEPTION") job.status = "IN_PROGRESS";
+
+  pushAudit(job, fromKey, toKey, stageEffort(toKey));
+  toast(`${job.no} · ${LBL[fromKey]} → ${toLabel}${stageEffort(toKey)==="manual" ? "  (manual next)" : "  (auto)"}`);
+
+  refilter();
+  renderWorkQueue();
+  renderStageNav();
+  if(state.view === "stage") renderStageMonitor();
+  if(state.view === "audit") renderAudit();
+  if(state.view === "job-detail" && state.currentJob && state.currentJob.no === job.no){
+    renderDetail(job);
+  }
+  // If this job left the queue, the queue view repaints automatically above.
+}
+
+/* ================= STAGE POLICY ================= */
+function renderPolicy(){
+  const body = $("#policyBody"); if(!body) return;
+
+  const atStage = {};
+  JOBS.forEach(j=>{ if(j.status!=="DONE") atStage[j.stage] = (atStage[j.stage]||0) + 1; });
+
+  body.innerHTML = STAGES.map(([key,label],i)=>{
+    const manual = MANUAL_STAGES.has(key);
+    const here = atStage[key] || 0;
+    return `<tr class="${manual?"is-manual":""}">
+      <td class="mono" style="color:#5b6d8c">${String(i+1).padStart(2,"0")}</td>
+      <td class="mono">${esc(key)}</td>
+      <td><b>${esc(label)}</b></td>
+      <td><span class="tag ${manual?"t-amb":"t-cy"}">${manual?"MANUAL":"AUTO"}</span></td>
+      <td class="pn">${esc(STAGE_NOTES[key]||"—")}</td>
+      <td class="mono">${here || '<span style="color:#4a5b76">—</span>'}</td>
+      <td><button class="pbtn ${manual?"dan":""}" data-toggle="${esc(key)}">${manual?"Make auto":"Make manual"}</button></td>
+    </tr>`;
+  }).join("");
+
+  const manualCount = STAGES.filter(([k])=>MANUAL_STAGES.has(k)).length;
+  const set = (id,val)=>{ const el=$(id); if(el) el.textContent = val; };
+  set("#polManual", manualCount);
+  set("#polAuto", STAGES.length - manualCount);
+  set("#polStages", STAGES.length);
+  set("#polJobs", JOBS.filter(j=>j.status!=="DONE").length);
+
+  $$("button[data-toggle]", body).forEach(b=>{
+    b.onclick = ()=>{
+      const key = b.dataset.toggle;
+      if(MANUAL_STAGES.has(key)) MANUAL_STAGES.delete(key);
+      else MANUAL_STAGES.add(key);
+      renderPolicy();
+      refilter();
+      renderWorkQueue();
+      if(state.currentJob && state.view === "job-detail") renderDetail(state.currentJob);
+      toast(`${LBL[key]} → ${MANUAL_STAGES.has(key) ? "MANUAL (operator must push)" : "AUTO (runs in background)"}`);
+    };
+  });
+}
+
+/* ================= TOAST ================= */
+let toastEl = null, toastTimer = null;
+function toast(msg){
+  if(!toastEl){ toastEl = document.createElement("div"); toastEl.className = "toast"; document.body.appendChild(toastEl); }
+  toastEl.textContent = msg;
+  toastEl.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>toastEl.classList.remove("show"), 2600);
+}
+window.toast = toast;
+
+/* ================= VIEW SWITCHING ================= */
+function showView(v){
+  state.view = v;
+  $$(".view").forEach(x=>x.hidden=true);
+  const target = $("#v-"+v);
+  if(target) target.hidden = false;
+  if(v !== "job-detail"){
+    $$(".nav-item").forEach(x=>x.classList.toggle("active", x.dataset.view===v && !x.dataset.group));
+    $$("#stageNav .nav-item").forEach(x=>x.classList.toggle("active", v==="stage" && x.dataset.group===state.stageGroup));
+  }
+  updatePageTitle(v);
+  if(v==="jobs"){ renderJobsTable(); renderJobsBoard(); updateJobCounts(); renderStageNav(); }
+  if(v==="machines") renderMachines();
+  if(v==="workqueue") renderWorkQueue();
+  if(v==="policy") renderPolicy();
+  if(v==="stage") renderStageMonitor();
+  if(v==="audit") renderAudit();
+  const content = $(".content"); if(content) content.scrollTop = 0;
+}
+
+/* Sidebar navigation — bind the static menu items */
+$$(".nav-item").forEach(a=>{
+  if(a.dataset.group) return;
+  a.addEventListener("click", e=>{
+    e.preventDefault();
+    showView(a.dataset.view);
+  });
+});
+
+/* Detail pane: Push Forward / Skip */
+$("#detailPush").onclick=()=>{ if(state.currentJob) advanceJob(state.currentJob.no, "push"); };
+$("#detailSkip").onclick=()=>{ if(state.currentJob) advanceJob(state.currentJob.no, "skip"); };
+function updatePageTitle(v){
+  if(v==="stage"){
+    const g = groupById(state.stageGroup);
+    $("#pageTitle").textContent = g ? "Live · "+g.label : "Live Stages";
+    $("#pageSub").textContent = g ? `${g.stages.length} stages · manual + auto in one monitor` : "";
+    return;
+  }
+  const titles = {jobs:"Jobs",machines:"Machines",exceptions:"Exceptions",rollout:"Rollout","job-detail":"Job Detail",workqueue:"Work Queue",policy:"Stage Policy",audit:"Audit Log"};
+  $("#pageTitle").textContent = titles[v] || "Gravure Automation";
+  $("#pageSub").textContent = v==="jobs"?"Kreativ Gravures · pre-press → RIP → engraving":v==="audit"?"every transition, who did it, and when":"";
+}
+$("#sidebarToggle").onclick=()=>$("#sidebar").classList.toggle("collapsed");
+
+/* ================= MACHINES VIEW ================= */
+function renderMachines(){
+  const grid = $("#machinesGrid"); grid.innerHTML="";
+  const allCyls = JOBS.flatMap(j => (j.cylinders||[]).map(c => ({
+    ...c, jobNo:j.no, jobName:j.name, cust:j.cust
+  })));
+  const machines = [
+    {id:"ohio",name:"Ohio GT",icon:"ohio",cyls:allCyls.filter(c=>c.id.startsWith("OH"))},
+    {id:"daet",name:"Daetwyler GS 2215",icon:"daet",cyls:allCyls.filter(c=>c.id.startsWith("DA"))}
+  ];
+  machines.forEach(m=>{
+    const running = m.cyls.filter(c=>c.status==="RUNNING").length;
+    const waiting = m.cyls.filter(c=>c.status==="WAITING").length;
+    const done = m.cyls.filter(c=>c.status==="DONE").length;
+    const exc = m.cyls.filter(c=>c.status==="EXCEPTION").length;
+    const load = Math.min(95, Math.round((running+waiting)/(m.cyls.length||1)*100));
+    const card = document.createElement("div");
+    card.className="machine-card";
+    card.innerHTML = `
+      <div class="machine-card-header">
+        <div class="icon ${m.icon}">${m.icon==="ohio"?"OH":"DW"}</div>
+        <div class="info">
+          <div class="name">${esc(m.name)}</div>
+          <div class="meta">
+            <span class="tag">RUNNING ${running}</span>
+            <span class="tag">WAITING ${waiting}</span>
+            <span class="tag">DONE ${done}</span>
+            ${exc?`<span class="tag" style="background:#3a0b16;color:#fb7185;border-color:#5c1b2b">EXCEPTION ${exc}</span>`:""}
+          </div>
+        </div>
+        <div class="load">${load}%<span style="display:block;font-size:9px;color:var(--dim);font-family:inherit">util</span></div>
+      </div>
+      <div class="machine-card-body">
+        ${m.cyls.slice().sort((a,b)=>{const sa=a.status==="RUNNING"?0:a.status==="EXCEPTION"?1:a.status==="WAITING"?2:3;const sb=b.status==="RUNNING"?0:b.status==="EXCEPTION"?1:b.status==="WAITING"?2:3;return sa-sb;}).map(c=>`
+          <div class="machine-cyl" data-job="${esc(c.jobNo)}" title="${esc(c.jobNo)} · ${esc(c.jobName)}" style="cursor:pointer">
+            <span class="id">${esc(c.id)}</span>
+            <span class="col" style="background:${COL_C[c.colour]||"#444"}"></span>
+            <span class="job">${esc(c.jobNo)}<span class="cust" style="display:block">${esc(c.jobName)}</span></span>
+            <div class="meta"><span class="lpi">${c.lpi} LPI</span>${cylStatusPill(c.status)}</div>
+          </div>`).join("")}
+      </div>`;
+    grid.appendChild(card);
+    $$(".machine-cyl", card).forEach(el=>{
+      el.onclick = ()=>{ if(el.dataset.job) openJobDetail(el.dataset.job); };
+    });
+  });
+}
+
+/* ================= ROLES & STAGE NAV ================= */
+function stageNavGroups(){
+  const role = ROLES[state.role] || ROLES.supervisor;
+  return role.all ? GROUPS : GROUPS.filter(g=>(role.groups||[]).includes(g.id));
+}
+
+function jobsInGroup(g){
+  return JOBS.filter(j=>j.status!=="DONE" && g.stages.includes(j.stage));
+}
+
+function applyRole(key){
+  const role = ROLES[key] || ROLES.supervisor;
+  state.role = ROLES[key] ? key : "supervisor";
+
+  const avatar = $("#avatar"); if(avatar) avatar.textContent = role.initials;
+  const scope = $("#wqScope");
+  if(scope) scope.textContent = role.all ? "all stages · supervisor view" : `your stages only · ${role.label}`;
+
+  // Show only the static views this role may use
+  $$(".nav-item[data-view]").forEach(el=>{
+    const view = el.dataset.view;
+    const allowed = role.all || (role.views||[]).includes(view);
+    el.style.display = allowed ? "" : "none";
+  });
+
+  // Hide any nav section that now has nothing visible inside it
+  $$(".nav-section").forEach(sec=>{
+    if(sec.id === "stageNavSection"){
+      sec.style.display = stageNavGroups().length ? "" : "none";
+      return;
+    }
+    const items = $$(".nav-item[data-view]", sec).filter(el=>el.style.display!=="none");
+    sec.style.display = items.length ? "" : "none";
+  });
+
+  // Choose a stage group this role may see
+  const allowed = stageNavGroups().map(g=>g.id);
+  if(!allowed.includes(state.stageGroup)) state.stageGroup = allowed[0] || null;
+
+  renderStageNav();
+  renderWorkQueue();
+  updateJobCounts();
+
+  // If the current view is no longer allowed, fall back to Jobs
+  if(!role.all && !(role.views||[]).includes(state.view) && state.view!=="job-detail"){
+    showView("jobs");
+  } else if(state.view==="stage"){
+    renderStageMonitor();
+  }
+}
+
+function renderStageNav(){
+  const host = $("#stageNav"); if(!host) return;
+  const groups = stageNavGroups();
+  host.innerHTML = groups.map(g=>{
+    const jobs = jobsInGroup(g);
+    const manual = jobs.filter(j=>stageEffort(j.stage)==="manual").length;
+    return `<a class="nav-item ${state.view==="stage"&&state.stageGroup===g.id?"active":""}" data-group="${g.id}" href="#">
+      <span class="nav-icon">${g.icon}</span>
+      <span class="nav-text">${esc(g.label)}</span>
+      ${jobs.length?`<span class="badge ${manual?"red":""}">${jobs.length}</span>`:""}
+    </a>`;
+  }).join("");
+
+  $$("#stageNav .nav-item").forEach(a=>{
+    a.addEventListener("click", e=>{
+      e.preventDefault();
+      state.stageGroup = a.dataset.group;
+      showView("stage");
+    });
+  });
+}
+
+/* ================= LIVE STAGE MONITOR ================= */
+function renderStageMonitor(){
+  const g = groupById(state.stageGroup) || stageNavGroups()[0];
+  const board = $("#stageBoard");
+  if(!g){ if(board) board.innerHTML = ""; return; }
+  state.stageGroup = g.id;
+
+  const inGroup = jobsInGroup(g);
+  const manual = inGroup.filter(j=>stageEffort(j.stage)==="manual");
+  const auto = inGroup.filter(j=>stageEffort(j.stage)!=="manual");
+  const exc = inGroup.filter(j=>j.status==="EXCEPTION");
+  const set=(id,val)=>{ const el=$(id); if(el) el.textContent = val; };
+  set("#sgJobs", inGroup.length);
+  set("#sgGroupName", g.label);
+  set("#sgManual", manual.length);
+  set("#sgAuto", auto.length);
+  set("#sgExc", exc.length);
+
+  if(!board) return;
+  board.innerHTML = g.stages.map(key=>{
+    const label = LBL[key] || key;
+    const eff = stageEffort(key);
+    const jobs = JOBS.filter(j=>j.stage===key && j.status!=="DONE");
+    const waiting = jobs.length>0 && eff==="manual";
+    return `<div class="stage-col ${waiting?"waiting":""}">
+      <div class="sh">
+        <span class="tag ${eff==="manual"?"t-amb":"t-cy"}">${eff==="manual"?"MANUAL":"AUTO"}</span>
+        <span class="nm">${esc(label)}</span>
+        <span class="ct">${jobs.length}</span>
+      </div>
+      ${jobs.length ? jobs.map(j=>`
+        <div class="sj" data-job="${esc(j.no)}">
+          <div class="sj-top">
+            <span class="sj-no">${esc(j.no)}</span>
+            <span class="sj-name">${esc(j.name)}</span>
+          </div>
+          <div class="sj-meta">
+            <span>${elapsed(j.mins)} here</span>
+            ${j.status==="EXCEPTION"?'<span class="tag t-red">EXCEPTION</span>':""}
+            <div class="sj-actions" style="margin-left:auto">
+              <button class="btn ${eff==="manual"?"pri":"ghost"}" data-push="${esc(j.no)}">${eff==="manual"?"Push ▸":"Force ▸"}</button>
+            </div>
+          </div>
+        </div>`).join("") : `<div class="idle">${eff==="manual"?"No jobs waiting":"Running in background"}</div>`}
+    </div>`;
+  }).join("");
+
+  $$(".sj", board).forEach(row=>{
+    row.onclick = e=>{ if(e.target.closest("button")) return; openJobDetail(row.dataset.job); };
+  });
+  $$("button[data-push]", board).forEach(b=>{
+    b.onclick = e=>{ e.stopPropagation(); advanceJob(b.dataset.push, "push"); };
+  });
+}
+
+/* ================= AUDIT LOG ================= */
+function actorName(){
+  return (ROLES[state.role] || ROLES.supervisor).label;
+}
+
+function pushAudit(job, fromKey, toKey, kind, actor){
+  state.audit.unshift({
+    at:new Date(), no:job.no, name:job.name,
+    stage:toKey, from:fromKey, kind, actor:actor||actorName()
+  });
+  if(state.audit.length > 300) state.audit.length = 300;
+}
+
+function seedAudit(){
+  const now = Date.now();
+  JOBS.slice(0,6).forEach((j,i)=>{
+    const eff = stageEffort(j.stage);
+    state.audit.push({
+      at:new Date(now - (i+1)*17*60000),
+      no:j.no, name:j.name, stage:j.stage, from:null,
+      kind:eff, actor:eff==="manual"?"previous operator":"automation"
+    });
+  });
+}
+
+function fmtAuditTime(d){
+  return [d.getHours(),d.getMinutes(),d.getSeconds()].map(n=>String(n).padStart(2,"0")).join(":");
+}
+
+function renderAudit(){
+  const body = $("#auditBody"); if(!body) return;
+  const rows = state.audit;
+  const cnt = $("#auditCount"); if(cnt) cnt.textContent = `${rows.length} event${rows.length===1?"":"s"}`;
+  if(!rows.length){
+    body.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#4a5b76;padding:18px">No transitions recorded yet.</td></tr>';
+    return;
+  }
+  body.innerHTML = rows.map(a=>`
+    <tr>
+      <td class="mono">${fmtAuditTime(a.at)}</td>
+      <td class="mono" style="color:#bfe3ff">${esc(a.no)}</td>
+      <td>${esc(stageLabel(a.stage))}${a.from?` <span style="color:#5b6d8c">← ${esc(stageLabel(a.from))}</span>`:""}</td>
+      <td><span class="tag ${a.kind==="manual"?"t-amb":"t-cy"}">${a.kind==="manual"?"MANUAL":"AUTO"}</span></td>
+      <td>${a.from?"advanced":"at stage"}</td>
+      <td>${esc(a.actor)}</td>
+    </tr>`).join("");
+}
+
+/* ================= INIT ================= */
+(function init(){
+  const fams = [...new Set(JOBS.map(j=>j.family))].sort();
+  $("#f-family").innerHTML = `<option value="">All</option>` + fams.map(f=>`<option>${esc(f)}</option>`).join("");
+  setJView("table");
+  renderJobsTable(); renderJobsBoard(); updateJobCounts();
+  renderWorkQueue(); renderPolicy();
+  seedAudit();
+  $("#roleSelect").innerHTML = Object.entries(ROLES).map(([k,r])=>`<option value="${k}">${esc(r.label)}</option>`).join("");
+  $("#roleSelect").onchange = e=>applyRole(e.target.value);
+  applyRole("supervisor");
+  setInterval(()=>{const d=new Date();$("#clock").textContent=[d.getHours(),d.getMinutes(),d.getSeconds()].map(n=>String(n).padStart(2,"0")).join(":");},1000);
+})();
+</script>
+</body>
+</html>
