@@ -1,0 +1,14 @@
+{
+  "name": "gravure-automation",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Gravure Automation — Phase 1 dashboard (Sales Order intake, roles, audit log) with ERP proxy",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "serve": "python engine/proxy_server.py"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
