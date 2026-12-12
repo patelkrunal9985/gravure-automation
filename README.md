@@ -69,58 +69,63 @@ These are not optional:
 
 ## Deploying to Cloudflare Pages
 
-The deployed site is the same dashboard, with a Pages Function doing the job
-`engine/proxy_server.py` does locally.
+The deployed site is the same dashboard, with a Pages Function
+(`functions/api/[[path]].js`) doing the job `engine/proxy_server.py` does locally.
 
-### Prerequisites
+### Current deployment
 
-- A Cloudflare account with the domain/zone you want to use.
-- This GitHub repository (already pushed).
-
-### 1. Create the Pages project
-
-Cloudflare dashboard → **Workers & Pages** → **Create** → **Pages** → **Connect to Git**.
-
-| Setting | Value |
+| Item | Value |
 |---|---|
-| Repository | `patelkrunal9985/gravure-automation` |
-| Production branch | `main` |
-| Framework preset | *None* |
+| Production URL | https://gravure-automation.pages.dev |
+| Cloudflare account | `fc07d525bdbf9bec96bcd4e5a35ae1e5` |
+| Pages project | `gravure-automation` |
 | Build command | `npm run build` |
 | Build output directory | `dist` |
+| Access app | `Gravure Automation` — `b0b76410-e60f-4740-9765-e21ee75cd88b` |
+| Access IdP | One-time PIN (team domain `kerp.cloudflareaccess.com`) |
+| Session length | 24h |
 
-Every push to `main` then redeploys automatically.
+### Cloudflare Access (already configured)
 
-### 2. Lock it down with Cloudflare Access
+The site is **not public**. Both `gravure-automation.pages.dev` and
+`*.gravure-automation.pages.dev` (every preview deploy) sit behind an Access
+`Allow` policy with a one-time PIN sent by email.
 
-**This is required.** The dashboard is an internal business tool and the proxy
-will forward whatever ERP credentials the caller supplies.
+**To grant a teammate access**, add their email to the policy:
 
-Cloudflare dashboard → **Zero Trust** → **Access** → **Applications** → **Add an application**
-→ **Self-hosted**.
+Zero Trust → **Access** → **Applications** → **Gravure Automation** → **Policies**
+→ *Allow Gravure team* → add the email under **Include**.
 
-- Application domain: your Pages domain (e.g. `gravure.pages.dev` and/or a custom domain).
-- Policy: **Allow**, action `Allow`, include rule `Emails` → your team's email addresses.
-- Session duration: 8–24 hours.
-- Add an **Identity provider** (One-time PIN by email is free and works instantly).
+**To add a custom domain**, add it to the application's *Public hostname* list —
+it must be a zone on this Cloudflare account.
 
-Without this step the site is public.
+### Redeploying
 
-### 3. Enter ERP credentials in the dashboard
+Because the project was created by direct upload, `git push` does **not**
+auto-deploy yet. Two options:
 
-Once logged in, go to **Settings → ERP** and paste the API key / secret, then
-**TEST CONNECTION**. Those credentials live in that browser's `localStorage` only —
-they are never stored in Cloudflare.
+**a) Connect the repo (recommended, one-time click):**
+Cloudflare dashboard → Workers & Pages → `gravure-automation` → **Settings** →
+**Build & deployments** → **Connect to Git** → pick
+`patelkrunal9985/gravure-automation`, branch `main`. Every push then redeploys.
 
-> If the ERP blocks non-allowlisted IPs, the Pages Function will return `502`.
-> Allow Cloudflare's egress, or keep using the local proxy for ERP access.
-
-### Manual deploy alternative
+**b) Deploy manually:**
 
 ```powershell
+$env:CLOUDFLARE_API_TOKEN = "<token with Pages:Edit>"
+$env:CLOUDFLARE_ACCOUNT_ID = "fc07d525bdbf9bec96bcd4e5a35ae1e5"
 npm run build
-npx wrangler pages deploy dist --project-name gravure-automation
+npx wrangler pages deploy dist --project-name gravure-automation --branch main
 ```
+
+### ERP credentials in the cloud build
+
+Once past Access, log in and go to **Settings → ERP**, paste the API key and
+secret, then **TEST CONNECTION**. They are stored only in that browser's
+`localStorage`; nothing is written to Cloudflare.
+
+> If the ERP ever blocks non-allowlisted source IPs, the Pages Function returns
+> `502`. In that case keep using the local proxy for ERP access.
 
 ---
 
@@ -128,6 +133,13 @@ npx wrangler pages deploy dist --project-name gravure-automation
 
 - **Nothing is written to disk from the browser.** Folder and XML creation needs
   Phase 2 (`gravure-agent`) running on a machine that can reach the NAS.
+- **`fields=` is ignored on single-document ERP reads.** Frappe's
+  `/api/resource/Sales Order/<name>` always returns the whole document, including
+  `items` (with rates) and `taxes`. The list endpoint does honour `fields`, but it
+  does not return `custom_color_details`, and the `Color Details` child doctype
+  cannot be read directly (`Insufficient Permission`). So the dashboard fetches
+  the full document and deliberately displays only the whitelisted header fields
+  plus the colour table. Financial and item data are received but never shown.
 - Several Sales Order fields have **no ERP source at all** (screen ruling, proof
   substrate, eye-mark position, copper thickness, trap width, quality mode).
   Those stay `UNKNOWN` — they are not defaulted.
