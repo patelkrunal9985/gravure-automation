@@ -692,11 +692,11 @@ class UnresolvedTicket(RuntimeError):
         )
 
 
-def write_outputs(job, rules):
+def write_outputs(job, rules, out_dir=None):
     unresolved = job.get("unresolved") or []
     if unresolved:
         raise UnresolvedTicket(job["order_no"], unresolved)
-    out = OUT_ROOT / job["order_no"]
+    out = Path(out_dir) if out_dir else OUT_ROOT / job["order_no"]
     out.mkdir(parents=True, exist_ok=True)
     # remove previously generated files for this job only
     for old in out.glob(f'{job["order_no"]}_*.xml'):

@@ -1481,70 +1481,27 @@ async function doCreateJob() {
   const jobName = soData.custom_job_name || '';
 
   const agentUrl = (state.settings.agentUrl || '').trim().replace(/\/$/, '');
-  const agentPayloadBase = {
-    so_data: soData,
-    storage_mode: state.settings.storageMode,
-    local_root: state.settings.localRoot,
-    nas_root: state.settings.nasRoot,
-    nas_user: state.settings.nasUser,
-    nas_pass: state.settings.nasPass
-  };
-
-  // ---------- 1. Ask the agent whether this job already exists ----------
-  let checkRes = null;
-  if (agentUrl) {
-    showToast('Checking existing job...', 'info');
-    try {
-      checkRes = await fetch(`${agentUrl}/api/jobs/check`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(agentPayloadBase)
-      });
-    } catch (e) {
-      console.warn('Agent unreachable:', e);
-      checkRes = null;
-    }
-  }
-
-  // Agent answered but refused (e.g. root is not the KGAUTOMATION folder).
-  // Stop here — never write somewhere else on the operator's behalf.
-  if (checkRes && !checkRes.ok) {
-    const err = await checkRes.json().catch(() => ({ detail: `HTTP ${checkRes.status}` }));
-    showToast(`Agent refused the request: ${err.detail}`, 'error');
-    auditLog('INTAKE_FAILED', so, `Agent refused check: ${err.detail}`);
-    return;
-  }
-
-  let shouldOverwrite = false;
-  if (checkRes && checkRes.ok) {
-    const status = await checkRes.json();
-    if (status.exists) {
-      const confirmMsg = `Job ${so} already exists at:\n${status.path}\n\nExisting files:\n${status.files.join('\n')}\n\nOverwrite those files?`;
-      if (!window.confirm(confirmMsg)) {
-        showToast('Create cancelled by user', 'warn');
-        return;
-      }
-      shouldOverwrite = true;
-    }
-  }
-
-  // ---------- 2. Create through the agent (only process with disk access) ----------
+  // The agent decides where it writes; only the Sales Order data is sent.
+  const agentPayloadBase = { so_data: soData };
   if (!agentUrl) {
     showToast('No Agent URL configured — set it in Settings → ERP', 'error');
     return;
   }
 
-  showToast('Creating job via Agent...', 'info');
-  let createRes;
+  // ---------- 1. Ask the agent whether this job already exists ----------
+  showToast('Checking existing job...', 'info');
+  let checkRes = null;
   try {
-    createRes = await fetch(`${agentUrl}/api/jobs/create`, {
+    checkRes = await fetch(`${agentUrl}/api/jobs/check`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...agentPayloadBase, overwrite: shouldOverwrite })
+      body: JSON.stringify(agentPayloadBase)
     });
   } catch (e) {
-    // Network failure only. Ask explicitly before using the dev writer,
-    // because it emits placeholder values.
+    console.warn('Agent unreachable:', e);
+  }
+
+  if (!checkRes) {
     const useLocal = window.confirm(
       `Agent not reachable at ${agentUrl}.\n\n` +
       `Write PLACEHOLDER XML with the local dev writer instead?\n\n` +
@@ -1559,6 +1516,40 @@ async function doCreateJob() {
     return;
   }
 
+  // Agent answered but refused (root is not KGAUTOMATION, etc.).
+  if (!checkRes.ok) {
+    const err = await checkRes.json().catch(() => ({ detail: `HTTP ${checkRes.status}` }));
+    showToast(`Agent refused the request: ${err.detail}`, 'error');
+    auditLog('INTAKE_FAILED', so, `Agent refused check: ${err.detail}`);
+    return;
+  }
+
+  let shouldOverwrite = false;
+  const status = await checkRes.json();
+  if (status.exists) {
+    const confirmMsg = `Job ${so} already exists at:\n${status.path}\n\nExisting files:\n${(status.files || []).join('\n')}\n\nOverwrite those files?`;
+    if (!window.confirm(confirmMsg)) {
+      showToast('Create cancelled by user', 'warn');
+      return;
+    }
+    shouldOverwrite = true;
+  }
+
+  // ---------- 2. Create through the agent (only process with disk access) ----------
+  showToast('Creating job via Agent...', 'info');
+  let createRes;
+  try {
+    createRes = await fetch(`${agentUrl}/api/jobs/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...agentPayloadBase, overwrite: shouldOverwrite })
+    });
+  } catch (e) {
+    showToast(`Agent failed mid-request: ${e.message}`, 'error');
+    auditLog('INTAKE_FAILED', so, `Agent request failed: ${e.message}`);
+    return;
+  }
+
   if (!createRes.ok) {
     const err = await createRes.json().catch(() => ({ detail: `HTTP ${createRes.status}` }));
     showToast(`Agent refused: ${err.detail}`, 'error');
@@ -1568,8 +1559,7 @@ async function doCreateJob() {
 
   const result = await createRes.json();
   if (!result.success) {
-    showToast(`Create failed: ${result.error}`, 'error');
-    auditLog('INTAKE_FAILED', so, result.error || 'Agent returned failure');
+    showBlocked(result, so);
     return;
   }
 
@@ -1603,6 +1593,29 @@ async function doCreateJob() {
 
   if (result.warnings?.length) showToast(`Job created with ${result.warnings.length} warning(s)`, 'warn');
   else showToast('Job created successfully', 'info');
+}
+
+// The engine refuses to write when a value has no approved source.
+// Show exactly which ones, instead of a generic failure.
+function showBlocked(result, so) {
+  $('#soDetailsPanel').hidden = true;
+  const panel = $('#creationResult');
+  panel.hidden = false; requestAnimationFrame(()=>panel.classList.add('show'));
+  $('#createdPath').textContent = `${result.output_path}  —  NOT created`;
+  const missing = result.unresolved || [];
+  $('#createdFiles').innerHTML =
+    `<b style="color:#fb7185">Blocked:</b> ${result.error || 'agent refused'}` +
+    (missing.length
+      ? `<br><br><b>${missing.length} value(s) with no approved source:</b><br>` +
+        missing.map(m=>`⛔ ${m}`).join('<br>')
+      : '');
+  const notCreated = () => showToast('Nothing was created — the job is blocked', 'warn');
+  $('#btnOpenXmlFolderResult').onclick = notCreated;
+  $('#btnOpenCustomerFilesResult').onclick = notCreated;
+  $('#btnOpenKreativFilesResult').onclick = notCreated;
+  $('#btnOpenArtproApprovedResult').onclick = notCreated;
+  auditLog('INTAKE_BLOCKED', so, `${missing.length} unresolved value(s)`);
+  showToast(`Blocked — ${missing.length} value(s) missing`, 'error');
 }
 
 // Dev-only writer. Emits placeholder values, never real ERP data.
@@ -1642,13 +1655,21 @@ async function doCreateJobLocal(so, soData, customer, jobName) {
 }
 
 function openFolder(folderPath) {
-  if (state.settings.storageMode === 'local') {
-    window.open(`file:///${folderPath.replace(/\\/g,'/')}`, '_blank');
-  } else {
-    const unc = folderPath;
-    navigator.clipboard.writeText(unc).then(()=>showToast('UNC path copied to clipboard. Paste in Explorer.', 'info'));
-    window.open(`file://///${unc.replace(/\\/g,'/')}`, '_blank');
+  if (!folderPath) return;
+  const p = String(folderPath).replace(/[\\/]+$/, '');
+  const isWindowsPath = /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\');
+
+  if (isWindowsPath) {
+    // A path this browser might actually be able to open.
+    window.open(`file:///${p.replace(/\\/g,'/')}`, '_blank');
+    return;
   }
+
+  // POSIX path, i.e. a folder on the machine running the agent (NAS container
+  // or Linux host). A Windows browser cannot open it; hand over the exact path.
+  navigator.clipboard.writeText(p)
+    .then(()=>showToast(`Path copied (lives on the agent host): ${p}`, 'info'))
+    .catch(()=>showToast(`Path on the agent host: ${p}`, 'info'));
 }
 
 // ---------- SETTINGS (inline in v-settings view) ----------
@@ -1807,22 +1828,28 @@ async function testERPConnection() {
 }
 
 async function testAgentConnection() {
-  const url = $('#agentUrl').value;
+  const url = $('#agentUrl').value.trim().replace(/\/$/, '');
   if (!url) { $('#agentTestResult').textContent = 'Enter Agent URL first'; return; }
   $('#agentTestResult').textContent = 'Testing...';
   try {
-    const res = await fetch(`${url.replace(/\/$/, '')}/health`);
-    if (res.ok) { 
-      const data = await res.json();
-      $('#agentTestResult').textContent = `✅ Agent OK (${data.version})`; 
-      $('#agentTestResult').style.color = '#4ade80'; 
-    } else { 
-      $('#agentTestResult').textContent = `❌ HTTP ${res.status}`; 
-      $('#agentTestResult').style.color = '#fb7185'; 
+    const res = await fetch(`${url}/api/config`);
+    if (!res.ok) {
+      $('#agentTestResult').textContent = `❌ HTTP ${res.status}`;
+      $('#agentTestResult').style.color = '#fb7185';
+      return;
     }
-  } catch (e) { 
-    $('#agentTestResult').textContent = `❌ ${e.message}`; 
-    $('#agentTestResult').style.color = '#fb7185'; 
+    const cfg = await res.json();
+    if (cfg.output_root_error) {
+      $('#agentTestResult').textContent = `⚠️ Agent up, but cannot write: ${cfg.output_root_error}`;
+      $('#agentTestResult').style.color = '#fbbf24';
+      return;
+    }
+    $('#agentTestResult').innerHTML =
+      `✅ Agent ${cfg.version} — writes to <b>${cfg.output_root}</b> (on the agent's machine)`;
+    $('#agentTestResult').style.color = '#4ade80';
+  } catch (e) {
+    $('#agentTestResult').textContent = `❌ ${e.message}`;
+    $('#agentTestResult').style.color = '#fb7185';
   }
 }
 

@@ -86,14 +86,28 @@ ALLOWED_ROOT_NAME=KGAUTOMATION
 AGENT_PORT=8081
 ```
 
-## Dashboard settings that must match
+## Who decides the path
 
-| Field | Must be |
+The **agent** does. `OUTPUT_ROOT` in `agent/.env` is the only thing that decides
+where files land; the dashboard cannot override it (any path it sends is logged
+and ignored). The dashboard shows the effective root when you press
+**TEST AGENT**, which reads `GET /api/config`.
+
+| Setting | Where |
 |---|---|
-| Agent URL | the agent's reachable URL (`http://localhost:8081` locally) |
-| Storage mode | `local` if the agent writes to `/mnt/KGAUTOMATION`, `nas` only if you also keep a UNC root |
-| Local/NAS root | a path whose final folder is `KGAUTOMATION` |
+| Where files are written | `agent/.env` → `OUTPUT_ROOT` (must end in `KGAUTOMATION`) |
+| Agent reachable at | Dashboard → Settings → ERP → Agent URL |
+| Storage mode / root fields in the dashboard | Informational only; they do not choose the write path |
 
-If these disagree, `POST /api/jobs/create` returns HTTP 400 with the reason.
-The dashboard shows that error; it does not fall back silently to the old mock
-writer when the agent is reachable but rejects the request.
+Folder layout written per job:
+
+```
+<KGAUTOMATION>/<YYYY>/<Month>/<Customer>/<SO>/
+    XML/                  <- <SO>_master.xml, <SO>_CYL*.xml
+    <SO>_summary.md
+    <SO>_erp_source.json  <- exact ERP payload the job was built from
+    Artpro Approved/   Kreativ Files/   Customer Files/   (empty)
+```
+
+If any required element has no approved source the agent writes **nothing** and
+returns the list of missing elements. The dashboard shows that list.

@@ -72,6 +72,8 @@ class SalesOrderData(BaseModel):
     customer: str
     custom_job_name: str
     workflow_state: str
+    transaction_date: Optional[str] = None
+    delivery_date: Optional[str] = None
     
     # Print & Material
     custom_jobtype: str
@@ -147,6 +149,7 @@ class CreateJobResponse(BaseModel):
     output_path: str
     files_created: List[str]
     warnings: List[str] = []
+    unresolved: List[str] = []
     error: Optional[str] = None
 
 
@@ -160,6 +163,32 @@ class JobStatus(BaseModel):
 
 
 # ---------- Helpers ----------
+
+def _ddmmyyyy(value: Optional[str]) -> str:
+    """ERP dates are ISO; the XML contract wants DD-MM-YYYY.
+
+    Only reformats a real value. Anything unparseable is passed through
+    untouched so the field map verification can flag it.
+    """
+    if not value:
+        return ""
+    raw = str(value).strip()[:10]
+    try:
+        d = datetime.strptime(raw, "%Y-%m-%d")
+    except ValueError:
+        return str(value).strip()
+    return d.strftime("%d-%m-%Y")
+
+
+def _engrave_width(so: "SalesOrderData") -> str:
+    """EngraveWidth = material width + R width (rule engrave_width_v1).
+
+    Returns "" unless both ERP values exist — a missing component is not 0.
+    """
+    if so.custom_material_width and so.custom_r_width:
+        return str(so.custom_material_width + so.custom_r_width)
+    return ""
+
 
 def map_so_to_fields(so: SalesOrderData) -> Dict[str, Any]:
     """Map dashboard SalesOrderData to engine's expected fields dict."""
@@ -183,34 +212,33 @@ def map_so_to_fields(so: SalesOrderData) -> Dict[str, Any]:
     fields = {
         "OrderNo": so.name,
         "JobName": so.custom_job_name,
+        "BillingName": so.customer_name,   # -> CustomerName
+        "OrderDate": _ddmmyyyy(so.transaction_date),
+        "DeliveryDate": _ddmmyyyy(so.delivery_date),
         "Fabrication": str(fab_roll),
         "TotalCyl": str(total_cyl),
         "PrintSide": so.custom_printing_side or "",
         "SubstrateRaw": substrate_raw,
-        "ScreenRuling": "",  # Not in ERP - will be unresolved unless in rules
-        "LanesAcross": str(so.custom_repeats or 1),
-        "RepeatsAround": str(so.custom_steps or 1),
+        "ScreenRuling": "",  # no ERP source; only rules.json shopPolicy may supply it
+        "LanesAcross": str(so.custom_repeats) if so.custom_repeats else "",
+        "RepeatsAround": str(so.custom_steps) if so.custom_steps else "",
         "FinalDia": str(so.custom_final_dia) if so.custom_final_dia else "",
+        "MSDia": str(so.custom_ms_dia) if so.custom_ms_dia else "",
+        "CylLength": str(so.custom_full_width) if so.custom_full_width else "",
+        "EngraveWidth": _engrave_width(so),
+        "AddWidth": str(so.custom_additional_width) if so.custom_additional_width else "",
         "CylCircum": str(so.custom_cylinder_tmm) if so.custom_cylinder_tmm else "",
         "EngraveCircum": "",
-        "Colors": colors,
-        # Extra fields for engine
         "DesignWidth": str(so.custom_design_width) if so.custom_design_width else "",
         "DesignHeight": str(so.custom_design_hight) if so.custom_design_hight else "",
-        "Steps": str(so.custom_steps) if so.custom_steps else "",
-        "Repeats": str(so.custom_repeats) if so.custom_repeats else "",
-        "FinalHeight": str(so.custom_final_height) if so.custom_final_height else "",
-        "MsDia": str(so.custom_ms_dia) if so.custom_ms_dia else "",
-        "FullWidth": str(so.custom_full_width) if so.custom_full_width else "",
-        "MaterialWidth": str(so.custom_material_width) if so.custom_material_width else "",
-        "RWidth": str(so.custom_r_width) if so.custom_r_width else "",
-        "AdditionalWidth": str(so.custom_additional_width) if so.custom_additional_width else "",
         "BoreOD": str(so.custom_bore_od) if so.custom_bore_od else "",
         "BoreID": str(so.custom_bore_id) if so.custom_bore_id else "",
         "KeywayType": so.custom_keyway_type or "",
         "KeywayWidth": str(so.custom_keyway_width) if so.custom_keyway_width else "",
         "KeywayDepth": str(so.custom_keyway_depth) if so.custom_keyway_depth else "",
-        "Degree": str(so.custom_degree) if so.custom_degree else "",
+        "Degrees": str(so.custom_degree) if so.custom_degree is not None else "",
+        "Colors": colors,
+        # Optional extras the engine can use when present
         "EyeMark": str(so.custom_eye_mark) if so.custom_eye_mark else "",
         "PieValue": str(so.custom_pie_value) if so.custom_pie_value else "",
         "CylinderDiameter": str(so.custom_cylinder_diameter) if so.custom_cylinder_diameter else "",
@@ -219,6 +247,13 @@ def map_so_to_fields(so: SalesOrderData) -> Dict[str, Any]:
         "PipeThickness": str(so.custom_pipe_thickness) if so.custom_pipe_thickness else "",
         "PipeKg": str(so.custom_pipe_kg) if so.custom_pipe_kg else "",
         "SingleTmm": str(so.custom_single_tmm) if so.custom_single_tmm else "",
+        "Steps": str(so.custom_steps) if so.custom_steps else "",
+        "Repeats": str(so.custom_repeats) if so.custom_repeats else "",
+        "FinalHeight": str(so.custom_final_height) if so.custom_final_height else "",
+        "FullWidth": str(so.custom_full_width) if so.custom_full_width else "",
+        "MaterialWidth": str(so.custom_material_width) if so.custom_material_width else "",
+        "RWidth": str(so.custom_r_width) if so.custom_r_width else "",
+        "AdditionalWidth": str(so.custom_additional_width) if so.custom_additional_width else "",
         "SupRoll": str(sup_roll),
         "InkType": so.custom_ink_type or "",
         "ArtworkReceivedAs": so.custom_artwork_received_as or "",
@@ -239,22 +274,27 @@ def map_so_to_fields(so: SalesOrderData) -> Dict[str, Any]:
     return fields
 
 
-def get_output_root(storage_mode: str, local_root: str, nas_root: str) -> Path:
-    """Get the output root path based on storage mode, then validate it.
+def agent_root() -> Path:
+    """The agent decides where it writes; client-supplied paths are ignored.
 
     Hard guard: the root must be a folder named ALLOWED_ROOT_NAME (default
     KGAUTOMATION). Anything else is refused before a single byte is written,
     because the rest of the volume contains live production folders.
+
+    Configure with OUTPUT_ROOT (preferred) or LOCAL_ROOT / NAS_ROOT +
+    AGENT_STORAGE_MODE in agent/.env. A browser cannot know where the agent's
+    disk is, so the dashboard's Settings paths never decide this.
     """
-    if storage_mode == "nas":
-        # For NAS, we expect the path to be already mounted
-        # or we use a local path that symlinks to NAS
-        root = nas_root or local_root
-    else:
-        root = local_root
-    if not root:
-        raise ValueError(f"No root path configured for storage_mode={storage_mode}")
-    return safe_root(root)
+    raw = (os.getenv("OUTPUT_ROOT") or "").strip()
+    if not raw:
+        mode = (os.getenv("AGENT_STORAGE_MODE") or os.getenv("STORAGE_MODE") or "local").strip().lower()
+        raw = (os.getenv("NAS_ROOT") if mode == "nas" else os.getenv("LOCAL_ROOT")) or ""
+    if not raw.strip():
+        raise ValueError(
+            "Agent has no output root configured. Set OUTPUT_ROOT "
+            "(or LOCAL_ROOT/NAS_ROOT) in agent/.env"
+        )
+    return safe_root(raw)
 
 
 def _leaf_name(raw: str) -> str:
@@ -311,19 +351,29 @@ def build_folder_path(output_root: Path, so: str, customer: str) -> Path:
     return assert_inside(folder, output_root)
 
 
+JOB_SUBDIRS = ("XML", "Artpro Approved", "Kreativ Files", "Customer Files")
+
+
+def ensure_job_dirs(job_dir: Path) -> None:
+    """Create the job folder and its fixed subfolders. Never deletes anything."""
+    job_dir.mkdir(parents=True, exist_ok=True)
+    for sub in JOB_SUBDIRS:
+        (job_dir / sub).mkdir(exist_ok=True)
+
+
 def check_existing_job(folder_path: Path, so: str) -> JobStatus:
-    """Check if job already exists and list its files."""
+    """Check if job already exists and list its files (job root + XML/)."""
     if not folder_path.exists():
         return JobStatus(so=so, exists=False, path=str(folder_path))
-    
+
     files = []
-    for f in folder_path.glob(f"{so}_*.xml"):
-        files.append(f.name)
-    for f in folder_path.glob(f"{so}_*.md"):
-        files.append(f.name)
-    for f in folder_path.glob(f"{so}_*.json"):
-        files.append(f.name)
-    
+    for base in (folder_path, folder_path / "XML"):
+        if not base.is_dir():
+            continue
+        for pattern in (f"{so}_*.xml", f"{so}_*.md", f"{so}_*.json"):
+            for f in base.glob(pattern):
+                files.append(f.name if base == folder_path else f"XML/{f.name}")
+
     stat = folder_path.stat()
     return JobStatus(
         so=so,
@@ -335,22 +385,49 @@ def check_existing_job(folder_path: Path, so: str) -> JobStatus:
     )
 
 
-def run_engine(fields: Dict[str, Any], output_root: Path, so: str) -> Dict[str, Any]:
-    """Run the engine to build job and write outputs."""
+def run_engine(fields: Dict[str, Any], job_dir: Path, so_data: "SalesOrderData") -> Dict[str, Any]:
+    """Build the job and write it into <job_dir>/XML, then file the summary.
+
+    Layout written:
+        <job_dir>/XML/<SO>_master.xml, <SO>_CYL..xml
+        <job_dir>/<SO>_summary.md
+        <job_dir>/<SO>_erp_source.json   (exact payload the job was built from)
+        <job_dir>/Artpro Approved|Kreativ Files|Customer Files  (empty)
+    """
     rules = load_rules()
     job = build_job(fields, rules)
-    
-    # Override output root
-    import parse_jobcard as pj
-    original_out_root = pj.OUT_ROOT
-    pj.OUT_ROOT = output_root
-    
+    job_no = job["order_no"]
+
     try:
-        out = write_outputs(job, rules)
+        ensure_job_dirs(job_dir)
+        xml_dir = job_dir / "XML"
+        out = write_outputs(job, rules, out_dir=xml_dir)
+
+        # The summary belongs at the job root, not among the XML files.
+        summary = out / f"{job_no}_summary.md"
+        if summary.exists():
+            summary.replace(job_dir / summary.name)
+
+        # Provenance: keep the exact ERP payload this job was generated from.
+        (job_dir / f"{job_no}_erp_source.json").write_text(
+            json.dumps(
+                {
+                    "source": "ERP Sales Order (fetched by dashboard, POSTed to agent)",
+                    "received_at": datetime.now().isoformat(timespec="seconds"),
+                    "written_by": "gravure-agent",
+                    "sales_order": so_data.model_dump(),
+                },
+                indent=2,
+                default=str,
+            ),
+            encoding="utf-8",
+        )
+
         return {
             "success": True,
             "job": job,
-            "output_path": str(out),
+            "output_path": str(job_dir),
+            "xml_path": str(out),
             "warnings": job.get("warnings", [])
         }
     except UnresolvedTicket as e:
@@ -363,8 +440,6 @@ def run_engine(fields: Dict[str, Any], output_root: Path, so: str) -> Dict[str, 
     except Exception as e:
         log.exception("Engine error")
         return {"success": False, "error": str(e), "warnings": []}
-    finally:
-        pj.OUT_ROOT = original_out_root
 
 
 # ---------- API Endpoints ----------
@@ -378,7 +453,7 @@ def health():
 def check_job(req: CreateJobRequest):
     """Check if a job already exists."""
     try:
-        output_root = get_output_root(req.storage_mode, req.local_root, req.nas_root)
+        output_root = agent_root()
         folder_path = build_folder_path(output_root, req.so_data.name, req.so_data.customer_name)
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -387,18 +462,24 @@ def check_job(req: CreateJobRequest):
 
 @app.post("/api/jobs/create", response_model=CreateJobResponse)
 def create_job(req: CreateJobRequest):
-    """Create a new job from Sales Order data."""
-    try:
-        # Validate storage mode
-        if req.storage_mode not in ("local", "nas"):
-            raise HTTPException(400, "storage_mode must be 'local' or 'nas'")
+    """Create a new job from Sales Order data.
 
+    The write location comes from the agent's own config, never from the
+    request: a browser cannot know where this machine's disk is.
+    """
+    try:
         # Resolve + safety-check the root before touching the filesystem
         try:
-            output_root = get_output_root(req.storage_mode, req.local_root, req.nas_root)
+            output_root = agent_root()
             folder_path = build_folder_path(output_root, req.so_data.name, req.so_data.customer_name)
         except ValueError as e:
             raise HTTPException(400, str(e))
+
+        if req.local_root or req.nas_root:
+            log.info(
+                "ignoring client-supplied root(s) local=%r nas=%r; using %s",
+                req.local_root, req.nas_root, output_root,
+            )
 
         # Check existing
         existing = check_existing_job(folder_path, req.so_data.name)
@@ -416,8 +497,8 @@ def create_job(req: CreateJobRequest):
         # Map SO data to engine fields
         fields = map_so_to_fields(req.so_data)
 
-        # Run engine
-        result = run_engine(fields, output_root, req.so_data.name)
+        # Run engine into <job_dir>/XML
+        result = run_engine(fields, folder_path, req.so_data)
 
         if not result["success"]:
             return CreateJobResponse(
@@ -426,23 +507,24 @@ def create_job(req: CreateJobRequest):
                 output_path=str(folder_path),
                 files_created=[],
                 error=result.get("error", "Unknown error"),
+                unresolved=result.get("unresolved", []),
                 warnings=result.get("warnings", [])
             )
 
         out_path = assert_inside(Path(result["output_path"]), output_root)
 
-        # List created files
-        files = []
-        for f in out_path.glob(f"{req.so_data.name}_*.xml"):
-            files.append(f.name)
-        for f in out_path.glob(f"{req.so_data.name}_*.md"):
-            files.append(f.name)
+        # List what is now on disk, relative to the job folder
+        files = sorted(
+            str(p.relative_to(out_path)).replace("\\", "/")
+            for p in out_path.rglob("*")
+            if p.is_file()
+        )
 
         return CreateJobResponse(
             success=True,
             job_no=req.so_data.name,
             output_path=str(out_path),
-            files_created=sorted(files),
+            files_created=files,
             warnings=result.get("warnings", [])
         )
 
@@ -453,16 +535,35 @@ def create_job(req: CreateJobRequest):
         raise HTTPException(500, str(e))
 
 
-@app.get("/api/jobs/{so}/status", response_model=JobStatus)
-def job_status(so: str, storage_mode: str = "local", local_root: str = "", nas_root: str = ""):
-    """Get status of a job."""
+@app.get("/api/config")
+def config():
+    """What this agent will actually do — so the dashboard can show it."""
     try:
-        output_root = safe_root(nas_root if storage_mode == "nas" else local_root)
+        root = agent_root()
+        root_error = None
+    except ValueError as e:
+        root = None
+        root_error = str(e)
+    return {
+        "service": "gravure-agent",
+        "version": "2.0.0",
+        "allowed_root_name": ALLOWED_ROOT_NAME,
+        "output_root": str(root) if root else None,
+        "output_root_error": root_error,
+        "job_subdirs": list(JOB_SUBDIRS),
+        "note": "Folders are written here, on the machine running this agent.",
+    }
+
+
+@app.get("/api/jobs/{so}/status", response_model=JobStatus)
+def job_status(so: str):
+    """Get status of a job, searching under the agent's own root."""
+    try:
+        output_root = agent_root()
     except ValueError as e:
         raise HTTPException(400, str(e))
-    folder_path = build_folder_path(output_root, so, "")  # customer unknown, but we check by SO
-    # Try to find the actual folder
-    for root, dirs, files in os.walk(output_root):
+    folder_path = output_root / so
+    for root, dirs, _files in os.walk(output_root):
         if so in dirs:
             folder_path = Path(root) / so
             break

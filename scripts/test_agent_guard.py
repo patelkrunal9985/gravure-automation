@@ -46,3 +46,44 @@ if failures:
         print(" -", f)
     sys.exit(1)
 print("\nAll guard tests passed")
+
+# ---------- folder scheme + agent-owned root ----------
+import os
+import tempfile
+
+from agent.main import agent_root, ensure_job_dirs, JOB_SUBDIRS  # noqa: E402
+
+with tempfile.TemporaryDirectory() as tmp:
+    root_dir = Path(tmp) / "KGAUTOMATION"
+    root_dir.mkdir()
+    os.environ["OUTPUT_ROOT"] = str(root_dir)
+    try:
+        root = agent_root()
+        job_dir = build_folder_path(root, "KG2627070283", "ACME Packaging")
+        ensure_job_dirs(job_dir)
+        missing = [s for s in JOB_SUBDIRS if not (job_dir / s).is_dir()]
+        assert not missing, f"missing subfolders: {missing}"
+        print(f"PASS folder scheme: {job_dir}")
+        for s in JOB_SUBDIRS:
+            print(f"       - {s}/")
+
+        # agent_root refuses a root that is not KGAUTOMATION
+        other = Path(tmp) / "Public"
+        other.mkdir()
+        os.environ["OUTPUT_ROOT"] = str(other)
+        try:
+            agent_root()
+        except ValueError:
+            print("PASS agent_root refused non-KGAUTOMATION OUTPUT_ROOT")
+        else:
+            failures.append("agent_root accepted a non-KGAUTOMATION OUTPUT_ROOT")
+    finally:
+        os.environ.pop("OUTPUT_ROOT", None)
+
+if failures:
+    print("\nFAILURES:")
+    for f in failures:
+        print(" -", f)
+    sys.exit(1)
+print("\nAll folder-scheme tests passed")
+
