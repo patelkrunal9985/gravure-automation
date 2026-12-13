@@ -576,6 +576,7 @@ body{
               <label for="intakeSo">Sales Order #</label>
               <input id="intakeSo" type="text" placeholder="KG2627070283" autocomplete="off" spellcheck="false">
               <button class="btn pri" id="btnFetchVerify">FETCH & VERIFY</button>
+              <button class="btn" id="btnCreateFolders">CREATE FOLDERS</button>
             </div>
 
             <!-- Sales Order Details - all fetched header fields in readable format -->
@@ -590,7 +591,7 @@ body{
             </div>
 
             <div class="creation-result" id="creationResult" role="region" aria-label="Creation result">
-              <h4>✅ Job created successfully</h4>
+              <h4 id="resultTitle">✅ Job created successfully</h4>
               <div class="path" id="createdPath"></div>
               <div class="files" id="createdFiles"></div>
               <div class="result-actions">
@@ -1221,6 +1222,7 @@ function resetIntake() {
   $('#soDetailsPanel').hidden = true;
   $('#btnCreate').disabled = true;
   $('#creationResult').hidden = true; $('#creationResult').classList.remove('show');
+  state.fetchedSO = null;
 }
 
 // ERP field requirements (Sales Order header tab only - no child tables, no financials, no items)
@@ -1472,11 +1474,81 @@ function generateMockXML(so, jobName, customer, colours) {
 </GravureJob>`;
 }
 
+// ---------- FOLDERS ONLY ----------
+// Creates <root>/<year-folder>/<MonthName>/<Customer>/<SO>/ + subfolders.
+// No XML, no engine: the SO number and the customer field are all it needs.
+async function createFolders() {
+  const so = $('#intakeSo').value.trim().toUpperCase();
+  if (!so) { showToast('Enter a Sales Order number', 'warn'); return; }
+
+  let soData = state.fetchedSO;
+  if (!soData || String(soData.name || '').toUpperCase() !== so) {
+    showToast('Fetching the Sales Order first...', 'info');
+    soData = await fetchAndVerifySO(so);
+    if (!soData) return;
+    state.fetchedSO = soData;
+  }
+
+  const customer = String(soData.customer || '').trim();
+  if (!customer) {
+    showToast('The customer field is empty on this Sales Order — no folder created', 'error');
+    auditLog('FOLDERS_BLOCKED', so, 'customer field is empty');
+    return;
+  }
+
+  const agentUrl = (state.settings.agentUrl || '').trim().replace(/\/$/, '');
+  if (!agentUrl) { showToast('No Agent URL configured — Settings → ERP', 'error'); return; }
+
+  showToast('Creating folders...', 'info');
+  let res;
+  try {
+    res = await fetch(`${agentUrl}/api/folders/ensure`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ so, customer })
+    });
+  } catch (e) {
+    showToast(`Agent not reachable at ${agentUrl}: ${e.message}`, 'error');
+    auditLog('FOLDERS_FAILED', so, `agent unreachable: ${agentUrl}`);
+    return;
+  }
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+    const msg = err.detail || err.error || `HTTP ${res.status}`;
+    showToast(`Folders not created: ${msg}`, 'error');
+    auditLog('FOLDERS_FAILED', so, msg);
+    return;
+  }
+
+  const r = await res.json();
+  const panel = $('#creationResult');
+  $('#resultTitle').textContent = r.created
+    ? `✅ Folders created — ${r.year_folder}/${r.month_folder}`
+    : `↺ Folders already existed — reused`;
+  $('#createdPath').textContent = r.path;
+  $('#createdFiles').innerHTML =
+    `<b>Customer folder:</b> ${customer}` +
+    (r.subfolders_created && r.subfolders_created.length
+      ? `<br><b>Created:</b><br>` + r.subfolders_created.map(s=>`✅ ${s}/`).join('<br>')
+      : `<br><i>All four subfolders were already present.</i>`);
+  panel.hidden = false; requestAnimationFrame(()=>panel.classList.add('show'));
+
+  $('#btnOpenXmlFolderResult').onclick = () => openFolder(r.path + '\\XML');
+  $('#btnOpenCustomerFilesResult').onclick = () => openFolder(r.path + '\\Customer Files');
+  $('#btnOpenKreativFilesResult').onclick = () => openFolder(r.path + '\\Kreativ Files');
+  $('#btnOpenArtproApprovedResult').onclick = () => openFolder(r.path + '\\Artpro Approved');
+
+  auditLog(r.created ? 'FOLDERS_CREATED' : 'FOLDERS_REUSED', so, r.path);
+  showToast(r.created ? 'Folders created' : 'Folders already existed — reused', 'info');
+}
+
 async function doCreateJob() {
   const so = $('#intakeSo').value.trim().toUpperCase();
   if (!so) { showToast('Enter a Sales Order number', 'warn'); return; }
   const soData = await fetchAndVerifySO(so);
   if (!soData) return;
+  state.fetchedSO = soData;
   const customer = soData.customer_name || soData.customer;
   const jobName = soData.custom_job_name || '';
 
@@ -1976,9 +2048,11 @@ $('#btnFetchVerify').addEventListener('click', async () => {
   showToast('Fetching from ERP...', 'info');
   const soData = await fetchAndVerifySO(so);
   if (!soData) return;
+  state.fetchedSO = soData;
   const result = verifySO(soData);
   renderVerification(result, soData);
 });
+$('#btnCreateFolders').addEventListener('click', createFolders);
 $('#btnCreate').addEventListener('click', doCreateJob);
 $('#btnCancel').addEventListener('click', resetIntake);
 

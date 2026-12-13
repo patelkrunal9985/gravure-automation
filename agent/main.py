@@ -13,6 +13,7 @@ Or as module:
 """
 
 import os
+import re
 import sys
 import json
 import logging
@@ -160,6 +161,23 @@ class JobStatus(BaseModel):
     files: List[str] = []
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
+
+
+class EnsureFoldersRequest(BaseModel):
+    so: str
+    customer: str
+
+
+class EnsureFoldersResponse(BaseModel):
+    success: bool
+    so: str
+    path: str = ""
+    created: bool = False
+    already_existed: bool = False
+    subfolders_created: List[str] = []
+    year_folder: str = ""
+    month_folder: str = ""
+    error: Optional[str] = None
 
 
 # ---------- Helpers ----------
@@ -334,24 +352,65 @@ def assert_inside(path: Path, root: Path) -> Path:
 
 
 def build_folder_path(output_root: Path, so: str, customer: str) -> Path:
-    """Build the folder path: <root>/<YYYY>/<MonthName>/<Customer>/<SO>/"""
-    now = datetime.now()
-    year = str(now.year)
-    month = now.strftime("%B")  # Full month name
-    cust = "".join(
-        ch for ch in (customer or "")
-        if ch not in '/\\:*?"<>|' and ch not in ".."
-    ).strip()
-    if not cust:
-        raise ValueError("Customer name is empty or not usable as a folder name")
-    so_clean = "".join(ch for ch in so if ch not in '/\\:*?"<>|').strip()
-    if not so_clean or so_clean in (".", ".."):
-        raise ValueError(f"Sales Order number is not usable as a folder name: {so!r}")
-    folder = output_root / year / month / cust / so_clean
+    """Build the job folder from the Sales Order number.
+
+        <root>/<year-folder>/<MonthName>/<Customer>/<SO>/
+        e.g.  KGAUTOMATION/2627/July/PRINTEN ENTERPRISE/KG2627070283/
+
+    The path is a pure function of (SO, customer): re-running never lands in a
+    different month or year, so "check, then create" is safe.
+    """
+    parsed = parse_so_number(so)
+    cust = clean_segment(customer, "Customer")
+    folder = output_root / parsed["year_folder"] / parsed["month_name"] / cust / parsed["so"]
     return assert_inside(folder, output_root)
 
 
 JOB_SUBDIRS = ("XML", "Artpro Approved", "Kreativ Files", "Customer Files")
+
+# Folder rule for a Sales Order number, e.g. KG2627070283:
+#   KG | 2627 | 07 | 0283
+#   ^    ^      ^    ^-- serial (>= 4 digits)
+#   |    |      +------- month number -> month folder name
+#   |    +-------------- "the 4 characters after the prefix" -> year folder, verbatim
+#   +------------------- 2-letter prefix
+# No dates are taken from the clock: the same SO always resolves to the same path.
+SO_PATTERN = re.compile(r"^(?P<prefix>[A-Z]{2})(?P<fy>\d{4})(?P<month>\d{2})(?P<serial>\d{4,})$")
+MONTH_NAMES = (
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+)
+
+
+def parse_so_number(so: str) -> Dict[str, str]:
+    """Split a Sales Order number into the folder segments. Refuses anything else."""
+    s = (so or "").strip().upper()
+    m = SO_PATTERN.match(s)
+    if not m:
+        raise ValueError(
+            f"Sales Order '{so}' does not match the folder rule "
+            f"(2 letters + 4 year digits + 2 month digits + serial, e.g. KG2627070283)"
+        )
+    month = int(m["month"])
+    if not 1 <= month <= 12:
+        raise ValueError(f"Sales Order '{s}': month digits '{m['month']}' are not 01-12")
+    return {
+        "so": s,
+        "year_folder": m["fy"],
+        "month_digits": m["month"],
+        "month_name": MONTH_NAMES[month - 1],
+    }
+
+
+def clean_segment(value: str, what: str) -> str:
+    """Make one path segment safe. Refuses to invent one if nothing is left."""
+    raw = "" if value is None else str(value)
+    cleaned = "".join(ch for ch in raw if ch not in '/\\:*?"<>|\t\r\n')
+    cleaned = " ".join(cleaned.split())   # collapse runs of whitespace
+    cleaned = cleaned.strip(" .")         # no leading/trailing dots (hidden folders) or spaces
+    if not cleaned:
+        raise ValueError(f"{what} is empty or not usable as a folder name (got {raw!r})")
+    return cleaned
 
 
 def ensure_job_dirs(job_dir: Path) -> None:
@@ -454,7 +513,7 @@ def check_job(req: CreateJobRequest):
     """Check if a job already exists."""
     try:
         output_root = agent_root()
-        folder_path = build_folder_path(output_root, req.so_data.name, req.so_data.customer_name)
+        folder_path = build_folder_path(output_root, req.so_data.name, req.so_data.customer)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return check_existing_job(folder_path, req.so_data.name)
@@ -471,7 +530,7 @@ def create_job(req: CreateJobRequest):
         # Resolve + safety-check the root before touching the filesystem
         try:
             output_root = agent_root()
-            folder_path = build_folder_path(output_root, req.so_data.name, req.so_data.customer_name)
+            folder_path = build_folder_path(output_root, req.so_data.name, req.so_data.customer)
         except ValueError as e:
             raise HTTPException(400, str(e))
 
@@ -533,6 +592,49 @@ def create_job(req: CreateJobRequest):
     except Exception as e:
         log.exception("Create job failed")
         raise HTTPException(500, str(e))
+
+
+@app.post("/api/folders/ensure", response_model=EnsureFoldersResponse)
+def ensure_folders(req: EnsureFoldersRequest):
+    """Create the job folders for one Sales Order. Idempotent, never destructive.
+
+    No ERP access and no XML: the only inputs are the Sales Order number (which
+    determines year/month) and the customer name shown on the order.
+    """
+    try:
+        root = agent_root()
+        folder = build_folder_path(root, req.so, req.customer)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+    parsed = parse_so_number(req.so)
+    existed = folder.is_dir()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        subfolders_created = []
+        for sub in JOB_SUBDIRS:
+            p = folder / sub
+            if not p.is_dir():
+                p.mkdir()
+                subfolders_created.append(sub)
+    except OSError as e:
+        log.exception("Folder creation failed")
+        raise HTTPException(500, f"Could not create {folder}: {e}")
+
+    log.info(
+        "folders %s for %s (%s) -> %s",
+        "reused" if existed else "created", parsed["so"], req.customer, folder,
+    )
+    return EnsureFoldersResponse(
+        success=True,
+        so=parsed["so"],
+        path=str(folder),
+        created=not existed,
+        already_existed=existed,
+        subfolders_created=subfolders_created,
+        year_folder=parsed["year_folder"],
+        month_folder=parsed["month_name"],
+    )
 
 
 @app.get("/api/config")

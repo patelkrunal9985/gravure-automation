@@ -99,15 +99,28 @@ and ignored). The dashboard shows the effective root when you press
 | Agent reachable at | Dashboard → Settings → ERP → Agent URL |
 | Storage mode / root fields in the dashboard | Informational only; they do not choose the write path |
 
-Folder layout written per job:
+Folder layout written per job — derived from the Sales Order number, never from today's date:
 
 ```
-<KGAUTOMATION>/<YYYY>/<Month>/<Customer>/<SO>/
+KG2627070283
+  KG   prefix (2 letters)
+  2627 year folder   (the 4 characters after the prefix, verbatim)
+  07   month digits -> "July"
+  0283 serial
+
+<KGAUTOMATION>/2627/July/<Customer>/KG2627070283/
     XML/                  <- <SO>_master.xml, <SO>_CYL*.xml
     <SO>_summary.md
     <SO>_erp_source.json  <- exact ERP payload the job was built from
     Artpro Approved/   Kreativ Files/   Customer Files/   (empty)
 ```
+
+`POST /api/folders/ensure {so, customer}` creates just the tree (no XML, no ERP
+access) and is idempotent: an existing job folder is reused, a missing subfolder
+is added, nothing is ever deleted or renamed.
+
+Because the path is a pure function of the SO number and customer, re-running a
+job can never land in a different month or year.
 
 If any required element has no approved source the agent writes **nothing** and
 returns the list of missing elements. The dashboard shows that list.
