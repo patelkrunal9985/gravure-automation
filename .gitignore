@@ -47,3 +47,7 @@ orders/
 # Wrangler / Cloudflare local state
 .wrangler/
 .dev.vars
+
+# Machine-specific tunnel config (contains this host's tunnel UUID and the
+# absolute path to its credentials file). See agent/cloudflared.yml.example.
+agent/cloudflared.yml

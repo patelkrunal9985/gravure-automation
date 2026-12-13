@@ -86,6 +86,83 @@ ALLOWED_ROOT_NAME=KGAUTOMATION
 AGENT_PORT=8081
 ```
 
+## Reaching the agent over HTTPS (required in practice)
+
+The dashboard is served over `https://`, and a browser refuses to let an
+`https://` page call an `http://` agent (mixed content). An agent behind a
+router is not reachable from the internet anyway. A Cloudflare tunnel solves
+both: `cloudflared` dials **out** to Cloudflare, and the agent gets a normal
+`https://` hostname. No port forwarding, no VPN, no inbound firewall rule.
+
+One tunnel per service. `KT-PC → kt.kreativgravures.com` already serves the
+dashboard; the agent gets its own `gravure-agent → agent.kreativgravures.com`.
+They are separate so an ingress change to one cannot break the other.
+
+Setup, once per machine:
+
+```powershell
+cloudflared tunnel login
+cloudflared tunnel create gravure-agent
+# copy agent/cloudflared.yml.example -> agent/cloudflared.yml and fill in the
+# tunnel UUID + the absolute path to the <uuid>.json that `create` printed
+cloudflared tunnel --config agent/cloudflared.yml route dns gravure-agent agent.kreativgravures.com
+```
+
+Every day:
+
+```powershell
+.\scripts\start_agent_tunnel.ps1            # agent + tunnel, prints the settings
+.\scripts\start_agent_tunnel.ps1 -NoTunnel  # agent only (same machine)
+```
+
+The script starts the agent, starts the tunnel, then **verifies** the result by
+calling `https://agent.kreativgravures.com/health` through the tunnel — it does
+not just report that a process started.
+
+> Always pass `--config`. Without it `cloudflared` silently falls back to
+> `%USERPROFILE%\.cloudflared\config.yml`, and that file's ingress rules are
+> used instead. The symptom is a bare `404` for a tunnel that is clearly
+> running. This actually happened here while setting it up.
+
+## Access control (required once the agent is public)
+
+A tunnelled agent is reachable by anyone who knows the hostname, and it can
+create folders. So `agent/main.py` requires a shared key on every `/api/*` call:
+
+```
+# agent/.env
+AGENT_API_KEY=<long random string>
+AGENT_HOST=127.0.0.1        # loopback; cloudflared connects locally
+AGENT_PORT=8081
+```
+
+- missing or wrong `X-Agent-Key` → `401`, nothing is created
+- `/health` stays open (it exposes nothing)
+- `/api/config` reports `auth_required`, so the dashboard can warn when the
+  agent is running with no key at all
+- the dashboard sends the key from Settings → ERP → **Agent API key**
+
+## Folder paths (the OPEN buttons)
+
+The agent reports paths on **its own** machine (`/share/KGAUTOMATION/...` on the
+NAS, `C:\...` on Windows). Settings → ERP → **Folder paths** maps that onto the
+path the operator can actually use:
+
+| Field | Example |
+|---|---|
+| Agent sees it as | `/share/KGAUTOMATION` |
+| You open it as | `\\100.114.232.106\KGAUTOMATION` |
+
+With that filled in, `GET`ting the folder shows `\\100.114.232.106\KGAUTOMATION\2627\July\...`
+and the agent's own path is shown underneath for reference. Matching is
+case-insensitive and separator-insensitive, and a path outside the prefix is
+left alone (never approximated).
+
+No browser may launch Explorer from a web page — `file://` navigation is
+blocked from `http(s)`. So the OPEN buttons **copy** the mapped path; paste it
+into Explorer (`Win+E`, then `Ctrl+L`). With the mapping configured, what gets
+copied is the path that works on the operator's machine, not the container's.
+
 ## Who decides the path
 
 The **agent** does. `OUTPUT_ROOT` in `agent/.env` is the only thing that decides

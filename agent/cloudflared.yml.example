@@ -1,0 +1,28 @@
+# Cloudflare tunnel for the gravure agent (HTTPS ingress).
+#
+# Why this exists: the dashboard is served over https:// and a browser will not
+# let it call an http:// agent (mixed content). A tunnel gives the agent a real
+# https hostname while cloudflared dials out — no port forwarding, no VPN.
+#
+# One tunnel per service. The dashboard already uses a separate tunnel
+# (KT-PC -> kt.kreativgravures.com); the agent gets its own so the two never
+# share ingress rules and a change to one cannot break the other.
+#
+# Create it once per machine:
+#   cloudflared tunnel login
+#   cloudflared tunnel create gravure-agent
+#   cloudflared tunnel --config agent/cloudflared.yml route dns gravure-agent agent.kreativgravures.com
+#
+# Then:  scripts/start_agent_tunnel.ps1
+#
+# NOTE: always pass --config. Without it cloudflared falls back to
+# %USERPROFILE%\.cloudflared\config.yml and the ingress rules from THAT file
+# are used instead (this is a silent, confusing failure).
+tunnel: <tunnel-uuid-from-`cloudflared tunnel create`>
+credentials-file: <absolute path to the <uuid>.json written by `tunnel create`>
+
+ingress:
+  # The port must match the agent's AGENT_PORT.
+  - hostname: agent.kreativgravures.com
+    service: http://127.0.0.1:8081
+  - service: http_status:404

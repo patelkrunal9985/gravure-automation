@@ -593,6 +593,7 @@ body{
             <div class="creation-result" id="creationResult" role="region" aria-label="Creation result">
               <h4 id="resultTitle">✅ Job created successfully</h4>
               <div class="path" id="createdPath"></div>
+              <div class="path" id="createdPathRef" hidden style="opacity:.65;font-size:11px;margin-top:2px"></div>
               <div class="files" id="createdFiles"></div>
               <div class="result-actions">
                 <button class="btn pri" id="btnOpenXmlFolderResult">OPEN XML FOLDER</button>
@@ -704,12 +705,32 @@ body{
                 <label>Gravure Agent (Phase 2)</label>
                 <div class="setting-row">
                   <label style="min-width:160px">Agent URL</label>
-                  <input type="text" id="agentUrl" placeholder="http://localhost:8081" title="FastAPI agent endpoint for folder/XML creation">
+                  <input type="text" id="agentUrl" placeholder="https://agent.example.com" title="FastAPI agent endpoint for folder/XML creation">
+                </div>
+                <div class="setting-row">
+                  <label style="min-width:160px">Agent API key</label>
+                  <input type="password" id="agentKey" placeholder="••••••••••••••••" title="Must match AGENT_API_KEY in agent/.env">
                 </div>
                 <div class="setting-row">
                   <button class="btn pri" id="btnTestAgent">TEST AGENT</button>
                   <span id="agentTestResult" class="setting-note"></span>
                 </div>
+                <div class="setting-divider"></div>
+                <label>Folder paths</label>
+                <div class="setting-row">
+                  <label style="min-width:160px">Agent sees it as</label>
+                  <input type="text" id="agentPathPrefix" placeholder="/share/KGAUTOMATION">
+                </div>
+                <div class="setting-row">
+                  <label style="min-width:160px">You open it as</label>
+                  <input type="text" id="openPathPrefix" placeholder="\\100.114.232.106\KGAUTOMATION">
+                </div>
+                <p class="setting-note">
+                  The agent reports the path on <b>its own</b> machine (e.g. <span class="mono">/share/KGAUTOMATION/2627/July/ACME/KG2627070001</span>).
+                  Enter the same folder as <b>you</b> see it and the OPEN buttons copy that path instead of the agent's.
+                  Leave both empty to copy whatever the agent returns.
+                </p>
+                <p class="setting-note">Browsers cannot launch Explorer from a web page — the OPEN buttons copy the folder path, which you paste into Explorer (Win+E, then Ctrl+L).</p>
                 <div class="setting-divider"></div>
                 <div class="setting-row">
                   <button class="btn pri" id="btnTestErp">TEST ERP CONNECTION</button>
@@ -997,7 +1018,12 @@ const DEFAULT_SETTINGS = {
   erpSite: 'https://krunal.kreativgravures.com',
   erpKey: '',
   erpSecret: '',
-  agentUrl: 'http://localhost:8081'  // Gravure Agent API endpoint
+  agentUrl: '',        // HTTPS endpoint the browser can reach (tunnel or LAN)
+  agentKey: '',        // must match AGENT_API_KEY in agent/.env
+  // The agent reports paths on its own machine. These two turn that into a path
+  // this operator can open. Empty = no mapping, copy the agent's path as-is.
+  agentPathPrefix: '',
+  openPathPrefix: ''
 };
 
 // ---------- INITIALIZATION ----------
@@ -1477,6 +1503,20 @@ function generateMockXML(so, jobName, customer, colours) {
 // ---------- FOLDERS ONLY ----------
 // Creates <root>/<year-folder>/<MonthName>/<Customer>/<SO>/ + subfolders.
 // No XML, no engine: the SO number and the customer field are all it needs.
+// Every agent call carries the shared key: through a tunnel this endpoint is on
+// the public internet, so an unauthenticated request must get 401, not folders.
+function agentHeaders(extra) {
+  const h = Object.assign({}, extra || {});
+  const key = String((state.settings && state.settings.agentKey) || '').trim();
+  if (key) h['X-Agent-Key'] = key;
+  return h;
+}
+
+function agentAuthHelp() {
+  showToast('Agent rejected the key — check Settings → ERP → Agent API key matches AGENT_API_KEY in agent/.env', 'error');
+  auditLog('AGENT_AUTH_FAILED', '-', 'X-Agent-Key rejected');
+}
+
 async function createFolders() {
   const so = $('#intakeSo').value.trim().toUpperCase();
   if (!so) { showToast('Enter a Sales Order number', 'warn'); return; }
@@ -1504,7 +1544,7 @@ async function createFolders() {
   try {
     res = await fetch(`${agentUrl}/api/folders/ensure`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: agentHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ so, customer })
     });
   } catch (e) {
@@ -1512,6 +1552,8 @@ async function createFolders() {
     auditLog('FOLDERS_FAILED', so, `agent unreachable: ${agentUrl}`);
     return;
   }
+
+  if (res.status === 401) { agentAuthHelp(); return; }
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
@@ -1526,7 +1568,7 @@ async function createFolders() {
   $('#resultTitle').textContent = r.created
     ? `✅ Folders created — ${r.year_folder}/${r.month_folder}`
     : `↺ Folders already existed — reused`;
-  $('#createdPath').textContent = r.path;
+  showResultPath(r.path);
   $('#createdFiles').innerHTML =
     `<b>Customer folder:</b> ${customer}` +
     (r.subfolders_created && r.subfolders_created.length
@@ -1566,7 +1608,7 @@ async function doCreateJob() {
   try {
     checkRes = await fetch(`${agentUrl}/api/jobs/check`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: agentHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(agentPayloadBase)
     });
   } catch (e) {
@@ -1590,6 +1632,7 @@ async function doCreateJob() {
 
   // Agent answered but refused (root is not KGAUTOMATION, etc.).
   if (!checkRes.ok) {
+    if (checkRes.status === 401) { agentAuthHelp(); return; }
     const err = await checkRes.json().catch(() => ({ detail: `HTTP ${checkRes.status}` }));
     showToast(`Agent refused the request: ${err.detail}`, 'error');
     auditLog('INTAKE_FAILED', so, `Agent refused check: ${err.detail}`);
@@ -1613,7 +1656,7 @@ async function doCreateJob() {
   try {
     createRes = await fetch(`${agentUrl}/api/jobs/create`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: agentHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ ...agentPayloadBase, overwrite: shouldOverwrite })
     });
   } catch (e) {
@@ -1623,6 +1666,7 @@ async function doCreateJob() {
   }
 
   if (!createRes.ok) {
+    if (createRes.status === 401) { agentAuthHelp(); return; }
     const err = await createRes.json().catch(() => ({ detail: `HTTP ${createRes.status}` }));
     showToast(`Agent refused: ${err.detail}`, 'error');
     auditLog('INTAKE_FAILED', so, `Agent refused create: ${err.detail}`);
@@ -1639,7 +1683,7 @@ async function doCreateJob() {
   $('#soDetailsPanel').hidden = true;
   const panel = $('#creationResult');
   panel.hidden = false; requestAnimationFrame(()=>panel.classList.add('show'));
-  $('#createdPath').textContent = result.output_path;
+  showResultPath(result.output_path);
   $('#createdFiles').innerHTML = (result.files_created || []).map(f=>`✅ ${f}`).join('<br>');
 
   $('#btnOpenXmlFolderResult').onclick = () => openFolder(result.output_path + '\\XML');
@@ -1673,7 +1717,8 @@ function showBlocked(result, so) {
   $('#soDetailsPanel').hidden = true;
   const panel = $('#creationResult');
   panel.hidden = false; requestAnimationFrame(()=>panel.classList.add('show'));
-  $('#createdPath').textContent = `${result.output_path}  —  NOT created`;
+  showResultPath(result.output_path);
+  $('#createdPath').textContent += '  —  NOT created';
   const missing = result.unresolved || [];
   $('#createdFiles').innerHTML =
     `<b style="color:#fb7185">Blocked:</b> ${result.error || 'agent refused'}` +
@@ -1713,7 +1758,7 @@ async function doCreateJobLocal(so, soData, customer, jobName) {
     // Show result
     $('#soDetailsPanel').hidden = true;
     $('#creationResult').hidden = false; requestAnimationFrame(()=>$('#creationResult').classList.add('show'));
-    $('#createdPath').textContent = path;
+    showResultPath(path);
     $('#createdFiles').innerHTML = files.map(f=>`✅ ${f}<br>`).join('');
     // Wire result buttons
     $('#btnOpenXmlFolderResult').onclick = () => openFolder(path + '\\XML');
@@ -1726,22 +1771,108 @@ async function doCreateJobLocal(so, soData, customer, jobName) {
   }
 }
 
-function openFolder(folderPath) {
-  if (!folderPath) return;
-  const p = String(folderPath).replace(/[\\/]+$/, '');
-  const isWindowsPath = /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\');
+// ---------- FOLDER PATHS ----------
+// The agent runs on the NAS (or a Linux host) and reports paths like
+// /share/KGAUTOMATION/2627/July/ACME/KG2627070001. The operator sits at Windows
+// and sees the same folder as \\100.114.232.106\KGAUTOMATION\...
+// Settings maps the first onto the second. No mapping = no guessing: the agent's
+// own path is what gets handed over.
 
-  if (isWindowsPath) {
-    // A path this browser might actually be able to open.
-    window.open(`file:///${p.replace(/\\/g,'/')}`, '_blank');
+function normalizeFsPath(p) {
+  const s = String(p == null ? '' : p).trim();
+  if (!s) return '';
+  // UNC can be typed with either separator: \\server\share or //server/share.
+  const isUnc = s.startsWith('\\\\') || s.startsWith('//');
+  const isDrive = /^[A-Za-z]:[\\/]/.test(s);
+  if (isUnc || isDrive) return s.replace(/\//g, '\\').replace(/\\+$/, '');
+  // POSIX path: a stray backslash can only come from Windows-style joining.
+  return s.replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+function mapAgentPath(agentPath) {
+  const p = normalizeFsPath(agentPath);
+  if (!p) return null;
+  const settings = (typeof state !== 'undefined' && state && state.settings) ? state.settings : {};
+  const from = normalizeFsPath(settings.agentPathPrefix || '');
+  const to = normalizeFsPath(settings.openPathPrefix || '');
+  if (!from || !to) return null;
+
+  const segs = (s) => s.toLowerCase().split(/[\\/]+/);
+  const fromSegs = segs(from);
+  const pathSegs = segs(p);
+  if (pathSegs.length < fromSegs.length) return null;
+  for (let i = 0; i < fromSegs.length; i++) {
+    if (pathSegs[i] !== fromSegs[i]) return null;   // prefix does not match
+  }
+
+  const sep = /^[A-Za-z]:/.test(to) || to.startsWith('\\\\') ? '\\' : '/';
+  const rest = p.split(/[\\/]+/).slice(fromSegs.length).filter(Boolean);
+  return rest.length ? to + sep + rest.join(sep) : to;
+}
+
+function copyText(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text).then(() => true).catch(() => fallbackCopy(text));
+  }
+  return Promise.resolve(fallbackCopy(text));
+}
+
+function fallbackCopy(text) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+function openFolder(folderPath) {
+  const agentPath = normalizeFsPath(folderPath);
+  if (!agentPath) return;
+  const mapped = mapAgentPath(agentPath);
+  const target = mapped || agentPath;
+  const isWindows = /^[A-Za-z]:[\\/]/.test(target) || target.startsWith('\\\\');
+
+  // Only a dashboard opened from disk (file://) may navigate to a file:// URL.
+  // From http(s) the browser blocks it outright, so the honest action is to copy
+  // the path rather than open a window that will show an error page.
+  if (isWindows && location.protocol === 'file:') {
+    window.open('file:///' + target.replace(/\\/g, '/').replace(/^\/+/, ''), '_blank');
     return;
   }
 
-  // POSIX path, i.e. a folder on the machine running the agent (NAS container
-  // or Linux host). A Windows browser cannot open it; hand over the exact path.
-  navigator.clipboard.writeText(p)
-    .then(()=>showToast(`Path copied (lives on the agent host): ${p}`, 'info'))
-    .catch(()=>showToast(`Path on the agent host: ${p}`, 'info'));
+  copyText(target).then(ok => {
+    if (!ok) { showToast(`Folder path: ${target}`, 'info'); return; }
+    if (mapped) {
+      showToast('Folder path copied — paste into Explorer (Win+E, then Ctrl+L)', 'info');
+    } else if (isWindows) {
+      showToast('Folder path copied', 'info');
+    } else {
+      showToast(`Copied the agent's path. Set Settings → Folder paths to get a Windows path: ${target}`, 'warn');
+    }
+  });
+}
+
+// Show the path in the result panel the way the operator can use it, and keep
+// the agent's own path visible for reference.
+function showResultPath(agentPath) {
+  const mapped = mapAgentPath(agentPath);
+  $('#createdPath').textContent = mapped || agentPath;
+  const ref = $('#createdPathRef');
+  if (mapped) {
+    ref.hidden = false;
+    ref.textContent = `Agent path: ${normalizeFsPath(agentPath)}`;
+  } else {
+    ref.hidden = true;
+    ref.textContent = '';
+  }
 }
 
 // ---------- SETTINGS (inline in v-settings view) ----------
@@ -1759,7 +1890,10 @@ function openSettingsInline() {
   $('#erpSite').value = state.settings.erpSite;
   $('#erpKey').value = state.settings.erpKey;
   $('#erpSecret').value = state.settings.erpSecret;
-  $('#agentUrl').value = state.settings.agentUrl || 'http://localhost:8081';
+  $('#agentUrl').value = state.settings.agentUrl || '';
+  $('#agentKey').value = state.settings.agentKey || '';
+  $('#agentPathPrefix').value = state.settings.agentPathPrefix || '';
+  $('#openPathPrefix').value = state.settings.openPathPrefix || '';
   renderUserTable();
 }
 function toggleStorageMode() {
@@ -1875,7 +2009,11 @@ function saveSettingsSilent() {
     nasPass: $('#nasPass').value,
     erpSite: $('#erpSite').value,
     erpKey: $('#erpKey').value,
-    erpSecret: $('#erpSecret').value
+    erpSecret: $('#erpSecret').value,
+    agentUrl: $('#agentUrl').value,
+    agentKey: $('#agentKey').value,
+    agentPathPrefix: $('#agentPathPrefix').value,
+    openPathPrefix: $('#openPathPrefix').value
   };
   storage.set(STORAGE_KEYS.SETTINGS, state.settings);
 }
@@ -1901,27 +2039,32 @@ async function testERPConnection() {
 
 async function testAgentConnection() {
   const url = $('#agentUrl').value.trim().replace(/\/$/, '');
-  if (!url) { $('#agentTestResult').textContent = 'Enter Agent URL first'; return; }
-  $('#agentTestResult').textContent = 'Testing...';
+  const el = $('#agentTestResult');
+  const show = (text, color) => { el.textContent = text; el.style.color = color; };
+  if (!url) { show('Enter Agent URL first', ''); return; }
+  if (location.protocol === 'https:' && url.startsWith('http://')) {
+    show('An https:// dashboard cannot call an http:// agent (mixed content). Use the https tunnel URL.', '#fbbf24');
+    return;
+  }
+  const key = $('#agentKey').value.trim();
+  show('Testing...', '');
   try {
-    const res = await fetch(`${url}/api/config`);
-    if (!res.ok) {
-      $('#agentTestResult').textContent = `❌ HTTP ${res.status}`;
-      $('#agentTestResult').style.color = '#fb7185';
-      return;
-    }
+    const res = await fetch(`${url}/api/config`, { headers: key ? { 'X-Agent-Key': key } : {} });
+    if (res.status === 401) { show('❌ 401 — Agent API key missing or wrong', '#fb7185'); return; }
+    if (!res.ok) { show(`❌ HTTP ${res.status}`, '#fb7185'); return; }
     const cfg = await res.json();
     if (cfg.output_root_error) {
-      $('#agentTestResult').textContent = `⚠️ Agent up, but cannot write: ${cfg.output_root_error}`;
-      $('#agentTestResult').style.color = '#fbbf24';
+      show(`⚠️ Agent up, but cannot write: ${cfg.output_root_error}`, '#fbbf24');
       return;
     }
-    $('#agentTestResult').innerHTML =
-      `✅ Agent ${cfg.version} — writes to <b>${cfg.output_root}</b> (on the agent's machine)`;
-    $('#agentTestResult').style.color = '#4ade80';
+    const auth = !cfg.auth_required
+      ? 'NO KEY SET ON AGENT'
+      : (key ? 'key accepted' : 'KEY REQUIRED — none entered');
+    el.innerHTML =
+      `✅ Agent ${cfg.version} — writes to <b>${cfg.output_root}</b> (on the agent's machine) · ${auth}`;
+    el.style.color = (cfg.auth_required && key) ? '#4ade80' : '#fbbf24';
   } catch (e) {
-    $('#agentTestResult').textContent = `❌ ${e.message}`;
-    $('#agentTestResult').style.color = '#fb7185';
+    show(`❌ ${e.message}`, '#fb7185');
   }
 }
 

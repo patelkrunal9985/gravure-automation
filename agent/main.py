@@ -16,13 +16,15 @@ import os
 import re
 import sys
 import json
+import secrets
 import logging
 from pathlib import Path
 from datetime import datetime
 from typing import Optional, Dict, Any, List
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 
@@ -46,16 +48,51 @@ log = logging.getLogger("gravure-agent")
 # convention: the configured output root's folder name must match exactly.
 ALLOWED_ROOT_NAME = os.getenv("ALLOWED_ROOT_NAME", "KGAUTOMATION").strip().upper()
 
+# ---------- Access control ----------
+# The agent has to be reachable from the deployed dashboard, which is HTTPS, so
+# it is exposed through a tunnel — i.e. from the internet. A tunnel therefore
+# must not turn this into an open "create folders on the NAS" API: once
+# AGENT_API_KEY is set, every /api/* call needs a matching X-Agent-Key header.
+# /health stays open because it reveals nothing.
+AGENT_ALLOWED_ORIGINS = [
+    o.strip() for o in (os.getenv("AGENT_ALLOWED_ORIGINS") or "*").split(",") if o.strip()
+]
+
 app = FastAPI(title="Gravure Agent", version="2.0.0")
 
-# Allow dashboard to call (same origin in prod, but allow localhost for dev)
+# Credentials are a header, not a cookie, so CORS never needs allow_credentials.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # In production, restrict to dashboard domain
-    allow_credentials=True,
+    allow_origins=AGENT_ALLOWED_ORIGINS,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def require_api_key(request: Request, call_next):
+    """Reject /api/* without the shared key, when one is configured.
+
+    Read from the environment on every request (not at import) so the value can
+    never drift from what is actually configured, and so tests can set it.
+    """
+    path = request.url.path
+    if request.method == "OPTIONS" or not (path == "/api" or path.startswith("/api/")):
+        return await call_next(request)
+
+    expected = (os.getenv("AGENT_API_KEY") or "").strip()
+    if not expected:
+        return await call_next(request)  # open mode; /api/config says so
+
+    supplied = (request.headers.get("x-agent-key") or "").strip()
+    if not secrets.compare_digest(supplied, expected):
+        log.warning("rejected %s %s: bad or missing X-Agent-Key", request.method, path)
+        return JSONResponse(
+            {"detail": "Missing or wrong X-Agent-Key (set AGENT_API_KEY in agent/.env)"},
+            status_code=401,
+        )
+    return await call_next(request)
 
 
 # ---------- Models ----------
@@ -653,6 +690,7 @@ def config():
         "output_root": str(root) if root else None,
         "output_root_error": root_error,
         "job_subdirs": list(JOB_SUBDIRS),
+        "auth_required": bool((os.getenv("AGENT_API_KEY") or "").strip()),
         "note": "Folders are written here, on the machine running this agent.",
     }
 
@@ -674,5 +712,18 @@ def job_status(so: str):
 
 if __name__ == "__main__":
     import uvicorn
+
     port = int(os.getenv("AGENT_PORT", "8081"))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    # Loopback by default: the tunnel connects locally, so nothing else needs to
+    # reach this port. Override with AGENT_HOST=0.0.0.0 only on a trusted LAN.
+    host = (os.getenv("AGENT_HOST") or "127.0.0.1").strip()
+
+    if (os.getenv("AGENT_API_KEY") or "").strip():
+        log.info("agent listening on %s:%s — /api/* requires X-Agent-Key", host, port)
+    else:
+        log.warning(
+            "AGENT_API_KEY is not set: anyone who can reach %s:%s can create "
+            "folders. Set it before exposing this agent through a tunnel.",
+            host, port,
+        )
+    uvicorn.run(app, host=host, port=port)

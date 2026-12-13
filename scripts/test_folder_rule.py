@@ -114,6 +114,35 @@ with tempfile.TemporaryDirectory() as tmp:
 
     r5 = client.post("/api/folders/ensure", json={"so": "KG2627070283", "customer": ""})
     check("empty customer rejected", r5.status_code, 400)
+
+    # --- shared-key auth: a tunnelled agent is on the public internet ---
+    check("open mode reported", client.get("/api/config").json()["auth_required"], False)
+    os.environ["AGENT_API_KEY"] = "test-key-123"
+    try:
+        check("no key -> 401", client.post("/api/folders/ensure", json=body).status_code, 401)
+        check(
+            "wrong key -> 401",
+            client.post("/api/folders/ensure", json=body, headers={"X-Agent-Key": "nope"}).status_code,
+            401,
+        )
+        check(
+            "right key -> 200",
+            client.post("/api/folders/ensure", json=body, headers={"X-Agent-Key": "test-key-123"}).status_code,
+            200,
+        )
+        check("case-insensitive header name", client.get("/api/config", headers={"x-agent-key": "test-key-123"}).status_code, 200)
+        check("config needs key", client.get("/api/config").status_code, 401)
+        check("config reports auth", client.get("/api/config", headers={"X-Agent-Key": "test-key-123"}).json()["auth_required"], True)
+        # /health is deliberately open: it reveals nothing about the filesystem
+        check("/health stays open", client.get("/health").status_code, 200)
+        # nothing was created by the rejected calls
+        check(
+            "401 wrote nothing",
+            sorted(p.name for p in (Path(r1["path"]) / "XML").iterdir()),
+            [],
+        )
+    finally:
+        os.environ.pop("AGENT_API_KEY", None)
     os.environ.pop("OUTPUT_ROOT", None)
 
 if failures:
