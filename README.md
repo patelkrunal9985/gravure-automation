@@ -49,8 +49,28 @@ in `localStorage` and sent to the ERP as `Authorization: token <key>:<secret>`).
 | `engine/rules.json` | Machine, shop policy, RIP routing, colour maps |
 | `engine/ERP_SALES_ORDER_MAPPING.md` | Field map + provenance model |
 | `functions/api/[[path]].js` | Cloudflare Pages Function — same proxy, in production |
+| `agent/main.py` | Phase 2 agent — writes real job folders + XML (FastAPI, port 8081) |
+| `NAS_AGENT_SETUP.md` | NAS/agent deployment notes + the KGAUTOMATION safety rule |
 | `scripts/build.mjs` | Builds `dist/` for Cloudflare Pages |
+| `scripts/check_js_syntax.cjs` | Syntax-checks the inline module script in `dashboard_v4.html` |
+| `scripts/test_agent_guard.py` | Tests that the agent refuses to write outside `KGAUTOMATION` |
 | `dashboard_mockup_v3.html` | Layout reference only (not shipped) |
+
+---
+
+## NAS write safety — `KGAUTOMATION` only
+
+The NAS volume holds live production folders. The agent therefore enforces, in
+code, that the configured output root is itself a folder named `KGAUTOMATION`
+(`agent/main.py` → `safe_root()`), and that every path it builds stays inside
+that root (`assert_inside()`). Any other root gets HTTP 400 before a single
+file is written.
+
+The dashboard does **not** silently fall back to the placeholder writer when the
+agent rejects a request; it shows the refusal. The placeholder writer only runs
+if the agent is unreachable *and* the operator explicitly confirms it.
+
+See `NAS_AGENT_SETUP.md` for the still-missing NAS details.
 
 ---
 

@@ -32,9 +32,18 @@ sys.path.insert(0, str(ENGINE_DIR))
 from parse_jobcard import build_job, write_outputs, load_rules, UnresolvedTicket
 
 load_dotenv(ENGINE_DIR / ".env")
+# Agent-specific settings (ALLOWED_ROOT_NAME, AGENT_PORT) live next to main.py.
+# override=False so the shared engine .env still wins for ERP credentials.
+load_dotenv(Path(__file__).resolve().parent / ".env", override=False)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("gravure-agent")
+
+# ---------- Write-safety guard ----------
+# The NAS volume also holds LIVE PRODUCTION folders. The agent must never write
+# outside the dedicated automation share. Enforced on every request, not by
+# convention: the configured output root's folder name must match exactly.
+ALLOWED_ROOT_NAME = os.getenv("ALLOWED_ROOT_NAME", "KGAUTOMATION").strip().upper()
 
 app = FastAPI(title="Gravure Agent", version="2.0.0")
 
@@ -231,7 +240,12 @@ def map_so_to_fields(so: SalesOrderData) -> Dict[str, Any]:
 
 
 def get_output_root(storage_mode: str, local_root: str, nas_root: str) -> Path:
-    """Get the output root path based on storage mode."""
+    """Get the output root path based on storage mode, then validate it.
+
+    Hard guard: the root must be a folder named ALLOWED_ROOT_NAME (default
+    KGAUTOMATION). Anything else is refused before a single byte is written,
+    because the rest of the volume contains live production folders.
+    """
     if storage_mode == "nas":
         # For NAS, we expect the path to be already mounted
         # or we use a local path that symlinks to NAS
@@ -240,7 +254,43 @@ def get_output_root(storage_mode: str, local_root: str, nas_root: str) -> Path:
         root = local_root
     if not root:
         raise ValueError(f"No root path configured for storage_mode={storage_mode}")
-    return Path(root)
+    return safe_root(root)
+
+
+def _leaf_name(raw: str) -> str:
+    """Last path component, treating / and \\ as separators.
+
+    Path(...).name cannot be used here: on Windows `Path(r'\\\\NAS\\KGAUTOMATION').name`
+    is empty because that path parses as a UNC anchor, not a folder.
+    """
+    s = str(raw).strip().replace("\\", "/").rstrip("/")
+    if "/" not in s:
+        return s
+    return s.rsplit("/", 1)[-1]
+
+
+def safe_root(root: str) -> Path:
+    """Validate the output root. Raises ValueError instead of guessing."""
+    raw = str(root or "").strip().strip('"')
+    if not raw:
+        raise ValueError("Output root is empty")
+    leaf = _leaf_name(raw)
+    if leaf.upper() != ALLOWED_ROOT_NAME:
+        raise ValueError(
+            f"Refusing to write: output root '{raw}' must be a folder named "
+            f"'{ALLOWED_ROOT_NAME}' (got '{leaf}'). The agent never writes "
+            f"outside that folder."
+        )
+    return Path(raw).expanduser()
+
+
+def assert_inside(path: Path, root: Path) -> Path:
+    """Fail closed if path escapes root (e.g. via '..' in a customer name)."""
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError:
+        raise ValueError(f"Refusing to write outside the configured root: {path}")
+    return path
 
 
 def build_folder_path(output_root: Path, so: str, customer: str) -> Path:
@@ -248,8 +298,17 @@ def build_folder_path(output_root: Path, so: str, customer: str) -> Path:
     now = datetime.now()
     year = str(now.year)
     month = now.strftime("%B")  # Full month name
-    cust = customer.replace("/", "").replace("\\", "").replace(":", "").replace("*", "").replace("?", "").replace('"', "").replace("<", "").replace(">", "").replace("|", "").strip()
-    return output_root / year / month / cust / so
+    cust = "".join(
+        ch for ch in (customer or "")
+        if ch not in '/\\:*?"<>|' and ch not in ".."
+    ).strip()
+    if not cust:
+        raise ValueError("Customer name is empty or not usable as a folder name")
+    so_clean = "".join(ch for ch in so if ch not in '/\\:*?"<>|').strip()
+    if not so_clean or so_clean in (".", ".."):
+        raise ValueError(f"Sales Order number is not usable as a folder name: {so!r}")
+    folder = output_root / year / month / cust / so_clean
+    return assert_inside(folder, output_root)
 
 
 def check_existing_job(folder_path: Path, so: str) -> JobStatus:
@@ -318,8 +377,11 @@ def health():
 @app.post("/api/jobs/check", response_model=JobStatus)
 def check_job(req: CreateJobRequest):
     """Check if a job already exists."""
-    output_root = get_output_root(req.storage_mode, req.local_root, req.nas_root)
-    folder_path = build_folder_path(output_root, req.so_data.name, req.so_data.customer_name)
+    try:
+        output_root = get_output_root(req.storage_mode, req.local_root, req.nas_root)
+        folder_path = build_folder_path(output_root, req.so_data.name, req.so_data.customer_name)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     return check_existing_job(folder_path, req.so_data.name)
 
 
@@ -327,15 +389,20 @@ def check_job(req: CreateJobRequest):
 def create_job(req: CreateJobRequest):
     """Create a new job from Sales Order data."""
     try:
-        # Validate
+        # Validate storage mode
         if req.storage_mode not in ("local", "nas"):
             raise HTTPException(400, "storage_mode must be 'local' or 'nas'")
-        
+
+        # Resolve + safety-check the root before touching the filesystem
+        try:
+            output_root = get_output_root(req.storage_mode, req.local_root, req.nas_root)
+            folder_path = build_folder_path(output_root, req.so_data.name, req.so_data.customer_name)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
         # Check existing
-        output_root = get_output_root(req.storage_mode, req.local_root, req.nas_root)
-        folder_path = build_folder_path(output_root, req.so_data.name, req.so_data.customer_name)
         existing = check_existing_job(folder_path, req.so_data.name)
-        
+
         if existing.exists and not req.overwrite:
             return CreateJobResponse(
                 success=False,
@@ -345,13 +412,13 @@ def create_job(req: CreateJobRequest):
                 error="Job already exists. Use overwrite=true to replace.",
                 warnings=[f"Existing files: {', '.join(existing.files)}"]
             )
-        
+
         # Map SO data to engine fields
         fields = map_so_to_fields(req.so_data)
-        
+
         # Run engine
         result = run_engine(fields, output_root, req.so_data.name)
-        
+
         if not result["success"]:
             return CreateJobResponse(
                 success=False,
@@ -361,22 +428,26 @@ def create_job(req: CreateJobRequest):
                 error=result.get("error", "Unknown error"),
                 warnings=result.get("warnings", [])
             )
-        
+
+        out_path = assert_inside(Path(result["output_path"]), output_root)
+
         # List created files
         files = []
-        for f in Path(result["output_path"]).glob(f"{req.so_data.name}_*.xml"):
+        for f in out_path.glob(f"{req.so_data.name}_*.xml"):
             files.append(f.name)
-        for f in Path(result["output_path"]).glob(f"{req.so_data.name}_*.md"):
+        for f in out_path.glob(f"{req.so_data.name}_*.md"):
             files.append(f.name)
-        
+
         return CreateJobResponse(
             success=True,
             job_no=req.so_data.name,
-            output_path=result["output_path"],
+            output_path=str(out_path),
             files_created=sorted(files),
             warnings=result.get("warnings", [])
         )
-        
+
+    except HTTPException:
+        raise
     except Exception as e:
         log.exception("Create job failed")
         raise HTTPException(500, str(e))
@@ -385,7 +456,10 @@ def create_job(req: CreateJobRequest):
 @app.get("/api/jobs/{so}/status", response_model=JobStatus)
 def job_status(so: str, storage_mode: str = "local", local_root: str = "", nas_root: str = ""):
     """Get status of a job."""
-    output_root = get_output_root(storage_mode, local_root, nas_root)
+    try:
+        output_root = safe_root(nas_root if storage_mode == "nas" else local_root)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
     folder_path = build_folder_path(output_root, so, "")  # customer unknown, but we check by SO
     # Try to find the actual folder
     for root, dirs, files in os.walk(output_root):

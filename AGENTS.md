@@ -43,3 +43,15 @@ This overrides convenience everywhere: code, UI, reports, and chat answers.
    exist in ERP. Verify against ERP before treating output as real.
 7. **Report uncertainty as uncertainty** — "not recorded in ERP", not a guess
    shaped like a fact.
+
+## Filesystem writes — `KGAUTOMATION` only
+
+- The NAS holds live production folders. The agent writes **only** inside a
+  folder named `KGAUTOMATION`; `agent/main.py::safe_root()` refuses any other
+  root (HTTP 400) and `assert_inside()` refuses paths that escape it.
+- Never point `LOCAL_ROOT` / `NAS_ROOT` at a volume root, a parent share, or any
+  existing production folder. `ALLOWED_ROOT_NAME` must stay `KGAUTOMATION`.
+- No silent fallback: if the agent rejects a write, the dashboard reports it. The
+  placeholder writer is dev-only and requires an explicit operator confirmation.
+- Never delete or "tidy" anything on the NAS. Overwrite only rewrites the files
+  the agent generates for that one Sales Order, after the operator confirms.

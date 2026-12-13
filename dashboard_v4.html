@@ -651,7 +651,7 @@ body{
                 <label>Local Settings</label>
                 <div class="setting-row">
                   <label style="min-width:160px">Root Folder</label>
-                  <input type="text" id="localRoot" placeholder="C:\Users\patel\Desktop\GravureJobs" readonly>
+                  <input type="text" id="localRoot" placeholder="C:\Users\patel\Desktop\KGAUTOMATION" readonly>
                 </div>
                 <div class="setting-row">
                   <label style="min-width:160px">Navigator In Folder</label>
@@ -665,11 +665,11 @@ body{
                 <label>NAS Settings</label>
                 <div class="setting-row">
                   <label style="min-width:160px">NAS UNC Root</label>
-                  <input type="text" id="nasRoot" placeholder="\\SERVER\Share\GravureJobs">
+                  <input type="text" id="nasRoot" placeholder="\\NAS\KGAUTOMATION">
                 </div>
                 <div class="setting-row">
                   <label style="min-width:160px">NAS Navigator In</label>
-                  <input type="text" id="nasNavIn" placeholder="\\SERVER\Share\NavigatorIn">
+                  <input type="text" id="nasNavIn" placeholder="\\NAS\KGAUTOMATION\NavigatorIn">
                 </div>
                 <div class="setting-row">
                   <label style="min-width:160px">Domain User</label>
@@ -680,6 +680,7 @@ body{
                   <input type="password" id="nasPass" placeholder="••••••••">
                 </div>
                 <p class="setting-note">NAS writes require gravure-agent (Phase 2). Dashboard will copy path to clipboard.</p>
+                <p class="setting-note" style="color:#fbbf24">Safety: the agent refuses to write unless the root above is the <b>KGAUTOMATION</b> folder. It never touches any other share on the NAS.</p>
               </div>
             </div>
 
@@ -985,10 +986,11 @@ const THEME_OPTIONS = [
 
 const DEFAULT_SETTINGS = {
   storageMode: 'local',
-  localRoot: 'C:\\Users\\patel\\Desktop\\GravureJobs',
+  // Agent only writes inside a folder named KGAUTOMATION (hard guard in agent/main.py).
+  localRoot: 'C:\\Users\\patel\\Desktop\\KGAUTOMATION',
   localNavIn: 'C:\\Users\\patel\\Desktop\\NavigatorIn',
-  nasRoot: '\\\\SERVER\\Share\\GravureJobs',
-  nasNavIn: '\\\\SERVER\\Share\\NavigatorIn',
+  nasRoot: '\\\\NAS\\KGAUTOMATION',
+  nasNavIn: '\\\\NAS\\KGAUTOMATION\\NavigatorIn',
   nasUser: '',
   nasPass: '',
   erpSite: 'https://krunal.kreativgravures.com',
@@ -1476,118 +1478,135 @@ async function doCreateJob() {
   const soData = await fetchAndVerifySO(so);
   if (!soData) return;
   const customer = soData.customer_name || soData.customer;
-  const jobName = soData.custom_job_name || 'Unknown Job';
-  
-  // Check if job already exists (for overwrite prompt)
-  const agentUrl = (state.settings.agentUrl || 'http://localhost:8081').replace(/\/$/, '');
-  let shouldOverwrite = false;
-  
-  try {
-    showToast('Checking existing job...', 'info');
-    const checkRes = await fetch(`${agentUrl}/api/jobs/check`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ 
-        so_data: soData, 
-        storage_mode: state.settings.storageMode,
-        local_root: state.settings.localRoot,
-        nas_root: state.settings.nasRoot,
-        nas_user: state.settings.nasUser,
-        nas_pass: state.settings.nasPass
-      })
-    });
-    if (checkRes.ok) {
-      const status = await checkRes.json();
-      if (status.exists) {
-        const confirmMsg = `Job ${so} already exists at ${status.path}.\n\nExisting files:\n${status.files.join('\n')}\n\nOverwrite?`;
-        if (!window.confirm(confirmMsg)) {
-          showToast('Create cancelled by user', 'warn');
-          return;
-        }
-        shouldOverwrite = true;
-      }
-    }
-  } catch (e) {
-    // Agent not reachable - fall back to local mock
-    console.warn('Agent check failed, will use local mock:', e);
-  }
-  
-  // Prepare full SO data for agent
-  const agentPayload = {
+  const jobName = soData.custom_job_name || '';
+
+  const agentUrl = (state.settings.agentUrl || '').trim().replace(/\/$/, '');
+  const agentPayloadBase = {
     so_data: soData,
     storage_mode: state.settings.storageMode,
     local_root: state.settings.localRoot,
     nas_root: state.settings.nasRoot,
     nas_user: state.settings.nasUser,
-    nas_pass: state.settings.nasPass,
-    overwrite: shouldOverwrite
+    nas_pass: state.settings.nasPass
   };
-  
+
+  // ---------- 1. Ask the agent whether this job already exists ----------
+  let checkRes = null;
+  if (agentUrl) {
+    showToast('Checking existing job...', 'info');
+    try {
+      checkRes = await fetch(`${agentUrl}/api/jobs/check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(agentPayloadBase)
+      });
+    } catch (e) {
+      console.warn('Agent unreachable:', e);
+      checkRes = null;
+    }
+  }
+
+  // Agent answered but refused (e.g. root is not the KGAUTOMATION folder).
+  // Stop here — never write somewhere else on the operator's behalf.
+  if (checkRes && !checkRes.ok) {
+    const err = await checkRes.json().catch(() => ({ detail: `HTTP ${checkRes.status}` }));
+    showToast(`Agent refused the request: ${err.detail}`, 'error');
+    auditLog('INTAKE_FAILED', so, `Agent refused check: ${err.detail}`);
+    return;
+  }
+
+  let shouldOverwrite = false;
+  if (checkRes && checkRes.ok) {
+    const status = await checkRes.json();
+    if (status.exists) {
+      const confirmMsg = `Job ${so} already exists at:\n${status.path}\n\nExisting files:\n${status.files.join('\n')}\n\nOverwrite those files?`;
+      if (!window.confirm(confirmMsg)) {
+        showToast('Create cancelled by user', 'warn');
+        return;
+      }
+      shouldOverwrite = true;
+    }
+  }
+
+  // ---------- 2. Create through the agent (only process with disk access) ----------
+  if (!agentUrl) {
+    showToast('No Agent URL configured — set it in Settings → ERP', 'error');
+    return;
+  }
+
+  showToast('Creating job via Agent...', 'info');
+  let createRes;
   try {
-    showToast('Creating job via Agent...', 'info');
-    const createRes = await fetch(`${agentUrl}/api/jobs/create`, {
+    createRes = await fetch(`${agentUrl}/api/jobs/create`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(agentPayload)
+      body: JSON.stringify({ ...agentPayloadBase, overwrite: shouldOverwrite })
     });
-    
-    if (!createRes.ok) {
-      const err = await createRes.json().catch(() => ({ detail: 'Unknown error' }));
-      throw new Error(err.detail || `HTTP ${createRes.status}`);
-    }
-    
-    const result = await createRes.json();
-    
-    if (!result.success) {
-      throw new Error(result.error || 'Agent returned failure');
-    }
-    
-    // Show result
-    $('#soDetailsPanel').hidden = true;
-    $('#creationResult').hidden = false; requestAnimationFrame(()=>$('#creationResult').classList.add('show'));
-    $('#createdPath').textContent = result.output_path;
-    $('#createdFiles').innerHTML = result.files_created.map(f=>`✅ ${f}<br>`).join('');
-    
-    // Wire result buttons
-    $('#btnOpenXmlFolderResult').onclick = () => openFolder(result.output_path + '\\XML');
-    $('#btnOpenCustomerFilesResult').onclick = () => openFolder(result.output_path + '\\Customer Files');
-    $('#btnOpenKreativFilesResult').onclick = () => openFolder(result.output_path + '\\Kreativ Files');
-    $('#btnOpenArtproApprovedResult').onclick = () => openFolder(result.output_path + '\\Artpro Approved');
-    
-    // Save job to localStorage
-    const colours = (soData.custom_color_details || []).map(r=>r.color_name).filter(Boolean);
-    const job = { 
-      so, 
-      jobName, 
-      customer, 
-      stage: 'INTAKE', 
-      status: 'CREATED', 
-      cylinders: colours.length, 
-      colours, 
-      created: new Date().toISOString(), 
-      updated: new Date().toISOString(), 
-      warnings: result.warnings?.length || 0, 
-      exceptions: 0 
-    };
-    const jobs = storage.get(STORAGE_KEYS.JOBS) || [];
-    jobs.unshift(job);
-    storage.set(STORAGE_KEYS.JOBS, jobs);
-    auditLog('INTAKE_CREATED', so, `Created folders at ${result.output_path}`);
-    
-    if (result.warnings?.length) {
-      showToast(`Job created with ${result.warnings.length} warnings`, 'warn');
-    } else {
-      showToast('Job created successfully', 'info');
-    }
-    
   } catch (e) {
-    // Fallback to local mock if agent fails
-    console.warn('Agent create failed, falling back to local mock:', e);
-    showToast(`Agent failed: ${e.message}. Using local fallback.`, 'warn');
-    await doCreateJobLocal(so, soData, customer, jobName);
+    // Network failure only. Ask explicitly before using the dev writer,
+    // because it emits placeholder values.
+    const useLocal = window.confirm(
+      `Agent not reachable at ${agentUrl}.\n\n` +
+      `Write PLACEHOLDER XML with the local dev writer instead?\n\n` +
+      `Placeholder values are not ERP data. Do not use it for a real production job.`
+    );
+    auditLog('INTAKE_FAILED', so, `Agent unreachable: ${agentUrl}`);
+    if (useLocal) {
+      await doCreateJobLocal(so, soData, customer, jobName);
+    } else {
+      showToast(`Create aborted — agent not reachable at ${agentUrl}`, 'error');
+    }
+    return;
   }
+
+  if (!createRes.ok) {
+    const err = await createRes.json().catch(() => ({ detail: `HTTP ${createRes.status}` }));
+    showToast(`Agent refused: ${err.detail}`, 'error');
+    auditLog('INTAKE_FAILED', so, `Agent refused create: ${err.detail}`);
+    return;
+  }
+
+  const result = await createRes.json();
+  if (!result.success) {
+    showToast(`Create failed: ${result.error}`, 'error');
+    auditLog('INTAKE_FAILED', so, result.error || 'Agent returned failure');
+    return;
+  }
+
+  // ---------- 3. Show exactly what was written ----------
+  $('#soDetailsPanel').hidden = true;
+  const panel = $('#creationResult');
+  panel.hidden = false; requestAnimationFrame(()=>panel.classList.add('show'));
+  $('#createdPath').textContent = result.output_path;
+  $('#createdFiles').innerHTML = (result.files_created || []).map(f=>`✅ ${f}`).join('<br>');
+
+  $('#btnOpenXmlFolderResult').onclick = () => openFolder(result.output_path + '\\XML');
+  $('#btnOpenCustomerFilesResult').onclick = () => openFolder(result.output_path + '\\Customer Files');
+  $('#btnOpenKreativFilesResult').onclick = () => openFolder(result.output_path + '\\Kreativ Files');
+  $('#btnOpenArtproApprovedResult').onclick = () => openFolder(result.output_path + '\\Artpro Approved');
+
+  const colours = (soData.custom_color_details || []).map(r=>r.color_name).filter(Boolean);
+  const job = {
+    so, jobName, customer,
+    stage: 'INTAKE', status: 'CREATED',
+    cylinders: colours.length, colours,
+    path: result.output_path,
+    created: new Date().toISOString(),
+    updated: new Date().toISOString(),
+    warnings: result.warnings?.length || 0,
+    exceptions: 0
+  };
+  const jobs = storage.get(STORAGE_KEYS.JOBS) || [];
+  jobs.unshift(job);
+  storage.set(STORAGE_KEYS.JOBS, jobs);
+  auditLog('INTAKE_CREATED', so, `Wrote ${result.files_created.length} files to ${result.output_path}`);
+
+  if (result.warnings?.length) showToast(`Job created with ${result.warnings.length} warning(s)`, 'warn');
+  else showToast('Job created successfully', 'info');
 }
 
+// Dev-only writer. Emits placeholder values, never real ERP data.
+// Only reachable after an explicit operator confirmation.
 async function doCreateJobLocal(so, soData, customer, jobName) {
   // Original local mock implementation as fallback
   const colours = (soData.custom_color_details || []).map(r=>r.color_name).filter(Boolean);
