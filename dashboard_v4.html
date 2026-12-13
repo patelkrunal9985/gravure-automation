@@ -810,11 +810,14 @@ body{
       </div>
       <div class="profile-field">
         <label>Theme</label>
-        <select id="profileTheme" style="width:100%;padding:8px 12px;border-radius:8px;border:1px solid var(--input-border);background:var(--input-bg);color:var(--tx);font:13px inherit;outline:none">
-          <option value="dark">Dark</option>
-          <option value="light">Light</option>
-          <option value="sap">SAP Blue</option>
-        </select>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <select id="profileTheme" style="flex:1;min-width:160px;padding:8px 12px;border-radius:8px;border:1px solid var(--input-border);background:var(--input-bg);color:var(--tx);font:13px inherit;outline:none">
+            <option value="dark">Dark</option>
+            <option value="light">Light</option>
+            <option value="sap">SAP Blue</option>
+          </select>
+          <button class="btn pri" id="btnProfileSaveTheme" style="padding:8px 16px;font-size:12px;white-space:nowrap">Save Theme</button>
+        </div>
       </div>
       <div class="profile-divider"></div>
       <div class="profile-field">
@@ -1672,6 +1675,15 @@ function openProfile() {
   showModal('#profileModal', '#profileBackdrop');
 }
 function closeProfile() { hideModal('#profileModal', '#profileBackdrop'); }
+async function saveProfileTheme() {
+  const theme = $('#profileTheme').value;
+  const u = state.users.find(x=>x.username===state.user);
+  if (!u) return;
+  u.theme = theme;
+  storage.set(STORAGE_KEYS.USERS, state.users);
+  showToast('Theme saved', 'info');
+  applyUserTheme();
+}
 async function saveProfile() {
   const oldPass = $('#profileOldPass').value;
   const newPass = $('#profileNewPass').value;
@@ -1758,6 +1770,7 @@ $('#userModalBackdrop').addEventListener('click', () => closeModal('#userModal',
 
 // Profile
 $('#btnProfileSave').addEventListener('click', saveProfile);
+$('#btnProfileSaveTheme').addEventListener('click', saveProfileTheme);
 $('#btnProfileClose').addEventListener('click', closeProfile);
 $('#profileClose').addEventListener('click', closeProfile);
 $('#profileBackdrop').addEventListener('click', closeProfile);
