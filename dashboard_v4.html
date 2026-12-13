@@ -698,8 +698,19 @@ body{
                   <label style="min-width:160px">API Secret</label>
                   <input type="password" id="erpSecret" placeholder="••••••••••••••••">
                 </div>
+                <div class="setting-divider"></div>
+                <label>Gravure Agent (Phase 2)</label>
                 <div class="setting-row">
-                  <button class="btn pri" id="btnTestErp">TEST CONNECTION</button>
+                  <label style="min-width:160px">Agent URL</label>
+                  <input type="text" id="agentUrl" placeholder="http://localhost:8081" title="FastAPI agent endpoint for folder/XML creation">
+                </div>
+                <div class="setting-row">
+                  <button class="btn pri" id="btnTestAgent">TEST AGENT</button>
+                  <span id="agentTestResult" class="setting-note"></span>
+                </div>
+                <div class="setting-divider"></div>
+                <div class="setting-row">
+                  <button class="btn pri" id="btnTestErp">TEST ERP CONNECTION</button>
                   <span id="erpTestResult" class="setting-note"></span>
                 </div>
               </div>
@@ -982,7 +993,8 @@ const DEFAULT_SETTINGS = {
   nasPass: '',
   erpSite: 'https://krunal.kreativgravures.com',
   erpKey: '',
-  erpSecret: ''
+  erpSecret: '',
+  agentUrl: 'http://localhost:8081'  // Gravure Agent API endpoint
 };
 
 // ---------- INITIALIZATION ----------
@@ -1465,6 +1477,119 @@ async function doCreateJob() {
   if (!soData) return;
   const customer = soData.customer_name || soData.customer;
   const jobName = soData.custom_job_name || 'Unknown Job';
+  
+  // Check if job already exists (for overwrite prompt)
+  const agentUrl = (state.settings.agentUrl || 'http://localhost:8081').replace(/\/$/, '');
+  let shouldOverwrite = false;
+  
+  try {
+    showToast('Checking existing job...', 'info');
+    const checkRes = await fetch(`${agentUrl}/api/jobs/check`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ 
+        so_data: soData, 
+        storage_mode: state.settings.storageMode,
+        local_root: state.settings.localRoot,
+        nas_root: state.settings.nasRoot,
+        nas_user: state.settings.nasUser,
+        nas_pass: state.settings.nasPass
+      })
+    });
+    if (checkRes.ok) {
+      const status = await checkRes.json();
+      if (status.exists) {
+        const confirmMsg = `Job ${so} already exists at ${status.path}.\n\nExisting files:\n${status.files.join('\n')}\n\nOverwrite?`;
+        if (!window.confirm(confirmMsg)) {
+          showToast('Create cancelled by user', 'warn');
+          return;
+        }
+        shouldOverwrite = true;
+      }
+    }
+  } catch (e) {
+    // Agent not reachable - fall back to local mock
+    console.warn('Agent check failed, will use local mock:', e);
+  }
+  
+  // Prepare full SO data for agent
+  const agentPayload = {
+    so_data: soData,
+    storage_mode: state.settings.storageMode,
+    local_root: state.settings.localRoot,
+    nas_root: state.settings.nasRoot,
+    nas_user: state.settings.nasUser,
+    nas_pass: state.settings.nasPass,
+    overwrite: shouldOverwrite
+  };
+  
+  try {
+    showToast('Creating job via Agent...', 'info');
+    const createRes = await fetch(`${agentUrl}/api/jobs/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(agentPayload)
+    });
+    
+    if (!createRes.ok) {
+      const err = await createRes.json().catch(() => ({ detail: 'Unknown error' }));
+      throw new Error(err.detail || `HTTP ${createRes.status}`);
+    }
+    
+    const result = await createRes.json();
+    
+    if (!result.success) {
+      throw new Error(result.error || 'Agent returned failure');
+    }
+    
+    // Show result
+    $('#soDetailsPanel').hidden = true;
+    $('#creationResult').hidden = false; requestAnimationFrame(()=>$('#creationResult').classList.add('show'));
+    $('#createdPath').textContent = result.output_path;
+    $('#createdFiles').innerHTML = result.files_created.map(f=>`✅ ${f}<br>`).join('');
+    
+    // Wire result buttons
+    $('#btnOpenXmlFolderResult').onclick = () => openFolder(result.output_path + '\\XML');
+    $('#btnOpenCustomerFilesResult').onclick = () => openFolder(result.output_path + '\\Customer Files');
+    $('#btnOpenKreativFilesResult').onclick = () => openFolder(result.output_path + '\\Kreativ Files');
+    $('#btnOpenArtproApprovedResult').onclick = () => openFolder(result.output_path + '\\Artpro Approved');
+    
+    // Save job to localStorage
+    const colours = (soData.custom_color_details || []).map(r=>r.color_name).filter(Boolean);
+    const job = { 
+      so, 
+      jobName, 
+      customer, 
+      stage: 'INTAKE', 
+      status: 'CREATED', 
+      cylinders: colours.length, 
+      colours, 
+      created: new Date().toISOString(), 
+      updated: new Date().toISOString(), 
+      warnings: result.warnings?.length || 0, 
+      exceptions: 0 
+    };
+    const jobs = storage.get(STORAGE_KEYS.JOBS) || [];
+    jobs.unshift(job);
+    storage.set(STORAGE_KEYS.JOBS, jobs);
+    auditLog('INTAKE_CREATED', so, `Created folders at ${result.output_path}`);
+    
+    if (result.warnings?.length) {
+      showToast(`Job created with ${result.warnings.length} warnings`, 'warn');
+    } else {
+      showToast('Job created successfully', 'info');
+    }
+    
+  } catch (e) {
+    // Fallback to local mock if agent fails
+    console.warn('Agent create failed, falling back to local mock:', e);
+    showToast(`Agent failed: ${e.message}. Using local fallback.`, 'warn');
+    await doCreateJobLocal(so, soData, customer, jobName);
+  }
+}
+
+async function doCreateJobLocal(so, soData, customer, jobName) {
+  // Original local mock implementation as fallback
   const colours = (soData.custom_color_details || []).map(r=>r.color_name).filter(Boolean);
   try {
     const { path, subdirs } = await createJobFolders(so, customer);
@@ -1491,7 +1616,7 @@ async function doCreateJob() {
     $('#btnOpenCustomerFilesResult').onclick = () => openFolder(path + '\\Customer Files');
     $('#btnOpenKreativFilesResult').onclick = () => openFolder(path + '\\Kreativ Files');
     $('#btnOpenArtproApprovedResult').onclick = () => openFolder(path + '\\Artpro Approved');
-    showToast('Job created successfully', 'info');
+    showToast('Job created locally (agent unavailable)', 'warn');
   } catch (e) {
     showToast(`Create failed: ${e.message}`, 'error');
   }
@@ -1522,6 +1647,7 @@ function openSettingsInline() {
   $('#erpSite').value = state.settings.erpSite;
   $('#erpKey').value = state.settings.erpKey;
   $('#erpSecret').value = state.settings.erpSecret;
+  $('#agentUrl').value = state.settings.agentUrl || 'http://localhost:8081';
   renderUserTable();
 }
 function toggleStorageMode() {
@@ -1661,6 +1787,26 @@ async function testERPConnection() {
   } catch (e) { $('#erpTestResult').textContent = `❌ ${e.message}`; $('#erpTestResult').style.color = '#fb7185'; }
 }
 
+async function testAgentConnection() {
+  const url = $('#agentUrl').value;
+  if (!url) { $('#agentTestResult').textContent = 'Enter Agent URL first'; return; }
+  $('#agentTestResult').textContent = 'Testing...';
+  try {
+    const res = await fetch(`${url.replace(/\/$/, '')}/health`);
+    if (res.ok) { 
+      const data = await res.json();
+      $('#agentTestResult').textContent = `✅ Agent OK (${data.version})`; 
+      $('#agentTestResult').style.color = '#4ade80'; 
+    } else { 
+      $('#agentTestResult').textContent = `❌ HTTP ${res.status}`; 
+      $('#agentTestResult').style.color = '#fb7185'; 
+    }
+  } catch (e) { 
+    $('#agentTestResult').textContent = `❌ ${e.message}`; 
+    $('#agentTestResult').style.color = '#fb7185'; 
+  }
+}
+
 // ---------- PROFILE MODAL ----------
 function openProfile() {
   const u = state.users.find(x=>x.username===state.user);
@@ -1755,6 +1901,7 @@ $$('.modal-tab').forEach(btn=>btn.addEventListener('click',()=>{
 $('#modeLocal').addEventListener('change', toggleStorageMode);
 $('#modeNas').addEventListener('change', toggleStorageMode);
 $('#btnTestErp').addEventListener('click', testERPConnection);
+$('#btnTestAgent').addEventListener('click', testAgentConnection);
 $('#btnSettingsSave').addEventListener('click', saveSettings);
 $('#btnLogout').addEventListener('click', doLogout);
 
