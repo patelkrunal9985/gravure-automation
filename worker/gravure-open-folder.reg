@@ -1,0 +1,36 @@
+Windows Registry Editor Version 5.00
+
+; Gravure folder opener — custom protocol handler for gravure:
+; -----------------------------------------------------------
+; What it does:
+;   gravure:2627/July/YASHRAJ%20GRAPHICS/KG2627070268/Customer%20Files
+;   → opens Explorer at \\KREATIV\KGAUTOMATION\2627\July\YASHRAJ GRAPHICS\KG2627070268\Customer Files
+;
+; How to install (once per laptop):
+;   1. Save this file as gravure-open-folder.reg
+;   2. Double-click it → Yes → OK
+;   3. Done. Any gravure: link clicked in Chrome/Edge/Teams/Outlook opens the folder.
+;
+; How to uninstall:
+;   Run: reg delete HKCU\Software\Classes\gravure /f
+;   (or delete the key in regedit)
+;
+; Requirements:
+;   - Python 3 must be on PATH for the current user
+;     (the handler calls python -c "..." so no compiled exe needed)
+;   - The NAS share must be reachable as \\KREATIV\KGAUTOMATION
+;     (if your NAS uses a different name, edit the TARGET_ROOT below and re-import)
+
+[HKEY_CURRENT_USER\Software\Classes\gravure]
+@="URL:Gravure NAS Folder"
+"URL Protocol"=""
+
+[HKEY_CURRENT_USER\Software\Classes\gravure\DefaultIcon]
+@="C:\\Windows\\System32\\shell32.dll,3"
+
+[HKEY_CURRENT_USER\Software\Classes\gravure\shell]
+
+[HKEY_CURRENT_USER\Software\Classes\gravure\shell\open]
+
+[HKEY_CURRENT_USER\Software\Classes\gravure\shell\open\command]
+@="cmd /c python -c \"import sys,urllib.parse,subprocess,os; u=sys.argv[1]; rel=u.replace('gravure:','').lstrip('/'); rel=urllib.parse.unquote(rel).replace('/','\\\\'); target=r'\\\\\\\\KREATIV\\\\KGAUTOMATION\\\\'+rel; os.path.exists(target) and subprocess.Popen(['explorer',target]) or subprocess.Popen(['explorer',r'\\\\\\\\KREATIV\\\\KGAUTOMATION']) \" \"%1\""

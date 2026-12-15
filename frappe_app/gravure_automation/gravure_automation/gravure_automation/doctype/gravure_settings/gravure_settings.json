@@ -1,0 +1,60 @@
+{
+ "actions": [],
+ "creation": "2026-12-13 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "sb_nas", "nas_root", "allowed_root_name",
+  "sb_ae", "ae_hotfolder", "ae_ticket", "ae_result_folder",
+  "sb_nav", "navigator_hotfolder",
+  "sb_worker", "worker_poll_seconds",
+  "sb_rules", "rule_screen_ruling", "rule_cell_depth", "rule_cell_angle", "rule_wall_angle", "rule_cell_shape", "rule_trap", "rule_choke",
+  "rules_verified"
+ ],
+ "fields": [
+  {"fieldname": "sb_nas", "fieldtype": "Section Break", "label": "NAS"},
+  {"fieldname": "nas_root", "fieldtype": "Data", "label": "NAS root", "default": "/share/KGAUTOMATION", "reqd": 1},
+  {"fieldname": "allowed_root_name", "fieldtype": "Data", "label": "Allowed root name", "default": "KGAUTOMATION", "reqd": 1, "description": "The worker refuses any path whose root folder is not named this."},
+
+  {"fieldname": "sb_ae", "fieldtype": "Section Break", "label": "Esko Automation Engine"},
+  {"fieldname": "ae_hotfolder", "fieldtype": "Data", "label": "AE hot folder", "description": "Worker drops job XML + artwork here. Blank until confirmed."},
+  {"fieldname": "ae_ticket", "fieldtype": "Data", "label": "AE ticket name", "description": "Blank until the plant confirms which ticket to use."},
+  {"fieldname": "ae_result_folder", "fieldtype": "Data", "label": "AE result folder"},
+
+  {"fieldname": "sb_nav", "fieldtype": "Section Break", "label": "Navigator"},
+  {"fieldname": "navigator_hotfolder", "fieldtype": "Data", "label": "Navigator hot folder", "description": "Blank until the Navigator submission mechanism is confirmed."},
+
+  {"fieldname": "sb_worker", "fieldtype": "Section Break", "label": "Worker"},
+  {"fieldname": "worker_poll_seconds", "fieldtype": "Int", "label": "Poll interval (seconds)", "default": "15"},
+
+  {"fieldname": "sb_rules", "fieldtype": "Section Break", "label": "Shop rules"},
+  {"fieldname": "rule_screen_ruling", "fieldtype": "Data", "label": "Screen ruling"},
+  {"fieldname": "rule_cell_depth", "fieldtype": "Data", "label": "Cell depth"},
+  {"fieldname": "rule_cell_angle", "fieldtype": "Data", "label": "Cell angle"},
+  {"fieldname": "rule_wall_angle", "fieldtype": "Data", "label": "Wall angle"},
+  {"fieldname": "rule_cell_shape", "fieldtype": "Data", "label": "Cell shape"},
+  {"fieldname": "rule_trap", "fieldtype": "Data", "label": "Trap"},
+  {"fieldname": "rule_choke", "fieldtype": "Data", "label": "Choke"},
+  {"fieldname": "rules_verified", "fieldtype": "Check", "label": "Shop rules verified by the plant", "description": "Until ticked, derived values are provisional and must not be silently applied."}
+ ],
+ "index_web_pages_for_search": 0,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-13 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Gravure Automation",
+ "name": "Gravure Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {"role": "System Manager", "create": 1, "delete": 1, "email": 1, "print": 1, "read": 1, "share": 1, "write": 1},
+  {"role": "Gravure Intake", "read": 1},
+  {"role": "Gravure Prepress", "read": 1},
+  {"role": "Gravure QC", "read": 1},
+  {"role": "Gravure CS", "read": 1},
+  {"role": "Gravure Engraving", "read": 1},
+  {"role": "Gravure Worker", "read": 1}
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

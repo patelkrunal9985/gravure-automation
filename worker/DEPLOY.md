@@ -1,0 +1,379 @@
+# gravure_worker + folder_rule — deployment steps
+
+Two files, one container, done. No tunnel, no open port, no new Python packages.
+
+---
+
+## Step 0 — what goes where (read once)
+
+| Value | Lives in | Why |
+|---|---|---|
+| ERP URL, API key, API secret | `worker.env` on the NAS (one small file) | the worker cannot log in without them |
+| NAS root, poll interval, AE, Navigator | ERPNext → **Gravure Settings** | change once, applies everywhere, no restart |
+
+Only one thing has to be true for the path side: the container must see the
+`KGAUTOMATION` shared folder mounted at `/share/KGAUTOMATION`.
+
+---
+
+## Step 1 — put three files on the NAS
+
+You need exactly these, all in **one folder**:
+
+| File | From this repo | Purpose |
+|---|---|---|
+| `gravure_worker.py` | `worker/gravure_worker.py` | the program |
+| `folder_rule.py` | `worker/folder_rule.py` | naming rule it imports |
+| `worker.env` | `worker/worker.env` | the 3 login values |
+
+`worker.env` is generated for you by `make_worker_env.bat` in the repo root — it
+checks the key against the live site before writing, so a typo cannot reach the
+NAS. It is already gitignored.
+
+### 1.1 Get the API key (skip if reusing the current one)
+
+ERPNext → search **User** → open `graphics.api@kreativgravures.com` → scroll to
+**Settings → API Access** → **Generate Keys**. Copy the **API Secret** when it
+appears (it is shown once). The API Key sits above it.
+
+> If you keep the current key, skip to 1.2 and press Enter at every prompt.
+
+### 1.2 Build `worker.env` on this laptop
+
+Double-click **`make_worker_env.bat`** in the repo root. It asks three questions:
+
+```
+ERP URL    [https://krunal.kreativgravures.com]  -> press Enter
+API key    [d56*********10e]                     -> paste the key, or Enter
+API secret [set — press Enter to keep]           -> paste the secret, or Enter
+```
+
+It then prints `Checking with the live site ... OK` and
+`logged in as: graphics.api@kreativgravures.com`. If it prints **FAILED**, it
+writes nothing and tells you why — fix the value and run it again.
+
+Result: `worker\worker.env`, which looks like
+
+```
+ERPNEXT_URL=https://krunal.kreativgravures.com
+ERPNEXT_API_KEY=...
+ERPNEXT_API_SECRET=...
+```
+
+### 1.3 Open the folder you already made
+
+You already created this one and uploaded the two `.py` files into it:
+
+```
+/share/Container/gravure-worker
+```
+
+In File Station that is the shared folder **`Container`** → subfolder
+**`gravure-worker`**. Keep using it. Nothing has to move.
+
+> **The folder name and the container name do not have to match.** The worker
+> runs in whichever container you point at this folder. `gravure-worker` is just
+> where the files live.
+
+### 1.4 Overwrite the two `.py` files and add `worker.env`
+
+The copies already on the NAS are **older than what this repo now contains** —
+they predate the `worker.env` support, the response unwrapping fix and the poll
+interval coming from Gravure Settings. Upload all three again; File Station will
+ask before overwriting, which is what you want.
+
+1. Click **Upload** (or drag the files straight into the right-hand pane)
+2. Go to `C:\Users\patel\OneDrive\Desktop\Projects\graphics\worker`
+3. Select **all three**: `gravure_worker.py`, `folder_rule.py`, `worker.env`
+4. If asked about existing files, choose **Overwrite**
+5. Wait for the progress bars to finish
+
+If File Station refuses `worker.env` because of the extension, upload it as
+`worker.env.txt`, then right-click it on the NAS → **Rename** → remove the
+`.txt`. The name must end up exactly `worker.env`.
+
+### 1.5 Confirm the three files are really there
+
+The right-hand pane must show these three, all with today's time:
+
+| File | Size | Note |
+|---|---|---|
+| `gravure_worker.py` | 21,172 bytes | must be the new copy — an old one is ~19 KB and will not read `worker.env` |
+| `folder_rule.py` | 4,758 bytes | |
+| `worker.env` | ~380 bytes | text file, **not** `worker.env.txt` |
+
+Any other file that is already there (`main.py`, an old `Dockerfile`, whatever)
+can stay. Nothing runs unless the container command names it.
+
+Two silent killers:
+
+- **`worker.env.txt`** — Windows hides extensions. Open **View → Show file
+  extensions** and re-read the name.
+- **`.py.txt`** — same trap. If it happened, rename it on the NAS.
+
+### 1.6 The host path for the volume mapping
+
+```
+/share/Container/gravure-worker
+```
+
+That is the left-hand side of the first volume in Step 3. If Container Station
+offers a **browse** button, use it and let it fill the path in — that is the
+authoritative value.
+
+> No `pip install` step. Both `.py` files use only the Python standard library.
+
+---
+
+## Step 2 — fill Gravure Settings in ERPNext
+
+No container needed yet. Open ERPNext → sidebar **Gravure Settings**. This page
+is the single place for everything the worker and the prepress tools need. The
+worker re-reads it on every poll, so edits apply without restarting anything.
+
+| Section | Field | What goes in |
+|---|---|---|
+| ERP | ERP URL | auto-filled with the site URL |
+| NAS | NAS root | `/share/KGAUTOMATION` |
+| NAS | Allowed root name | `KGAUTOMATION` |
+| Worker | Worker enabled | ticked |
+| Worker | Poll interval (seconds) | 15 |
+| Esko Automation Engine | AE enabled, AE host, AE API URL, AE API user, AE API password, AE ticket, AE hot folder, AE result folder, SmartNames | fill when known — leave the section unticked until then |
+| Navigator | Navigator enabled, Navigator hot folder, Navigator host | fill when known |
+| Shop rules | Shop rules verified by the plant | leave unticked until the plant confirms the rules |
+
+Worker status fields (version, host, last seen, last error) are written by the
+worker itself — never type into them.
+
+> If NAS root is left blank the worker refuses to start and says so in the log.
+
+---
+
+## Step 3 — point the container at the files
+
+### Option A — reuse the existing `gravure-agent` container
+
+Use this if Container Station offers **Edit** on the container (the `⋮` menu, or
+**Settings** while it is stopped).
+
+1. **Stop** `gravure-agent`
+2. Open its **Settings / Edit**
+3. **Image** — must be a Python image, e.g. `python:3.12-slim`. If it is a custom
+   image, change it to `python:3.12-slim`
+4. **Command** — set to exactly:
+   ```
+   python -u /app/gravure_worker.py
+   ```
+5. **Volume / Shared folder** — two mappings:
+   | Host path on NAS | Container path | Mode |
+   |---|---|---|
+   | `/share/Container/gravure-worker` | `/app` | read-only |
+   | `/share/KGAUTOMATION` | `/share/KGAUTOMATION` | read/write |
+6. **Environment** — only these two; the login values come from `worker.env`:
+   ```
+   PYTHONUNBUFFERED=1
+   PYTHONDONTWRITEBYTECODE=1
+   ```
+7. **Apply / Recreate**, then **Start**
+
+The container keeps the name `gravure-agent`. Nothing new is created, and you can
+stop the `cloudflared` tunnel for it afterwards — the worker does not need it.
+
+### Option B — Container Station → Applications
+
+Only if Option A is not available in your Container Station version.
+
+1. **Applications** → **Create** → **Create Application**
+2. Open `worker/docker-compose.yml`, replace the two marked values, paste all of it
+3. **Create**, then **Start**
+
+Both options run the identical code. A and B differ only in how the container is
+described, not in behaviour.
+
+---
+
+## Step 4 — confirm it started
+
+Container Station → the container → **Logs**. Within a few seconds:
+
+```
+worker 1.1 started · root=/share/KGAUTOMATION (Gravure Settings) · poll=15s · LIVE
+```
+
+If the first line is `CONFIG ERROR: ...`, the message names the exact problem —
+fix that value and restart. Common ones:
+
+| Message | Fix |
+|---|---|
+| `missing required environment variable: ERPNEXT_API_KEY` | `worker.env` is missing, misnamed (`worker.env.txt`), or not in the same folder as the `.py` files |
+| `Refusing to write: output root '...' must be a folder named 'KGAUTOMATION'` | the right-hand side of the volume is not `/share/KGAUTOMATION` |
+| `Gravure Settings has no NAS root` | Step 2 — fill **NAS root** |
+| `cannot reach https://...` | the NAS has no outbound HTTPS/DNS |
+| `HTTP 401` | the key in `worker.env` is stale — re-run `make_worker_env.bat` and re-upload the file |
+
+### Optional but recommended: self-test
+
+Container Station → container → **Terminal / Console**, then:
+
+```sh
+python -u /app/gravure_worker.py --check
+```
+
+Expected:
+
+```
+config file loaded: /app/worker.env (3 values; real env vars win)
+ERPNext      : https://krunal.kreativgravures.com
+Authenticated: graphics.api@kreativgravures.com
+
+Gravure Settings (19 values)
+  nas_root               = '/share/KGAUTOMATION'
+  worker_poll_seconds    = 15
+...
+Resolved
+  output root : /share/KGAUTOMATION  (Gravure Settings)
+  poll        : 15s
+  enabled     : True
+  writable    : True
+
+Pending jobs: 1
+  - KG2627070268  customer='YASHRAJ GRAPHICS'  state=Draft
+```
+
+`--check` writes nothing, neither to disk nor to ERPNext. `writable: False` means
+the container cannot create folders there — fix the share's permissions or the
+volume mapping before going further.
+
+---
+
+## Step 5 — prove it works
+
+You already have `KG2627070268` sitting in `Draft`. Do nothing — just wait 15
+seconds, then reload it in ERPNext.
+
+| Where | Expected |
+|---|---|
+| Gravure Job → **Job folder path** | `/share/KGAUTOMATION/2627/July/YASHRAJ GRAPHICS/KG2627070268` |
+| **Stages** tab | one row: `Folder creation` · `AUTO` · `DONE` |
+| Workflow state | `Draft` → **`Folders Created`** |
+| NAS → File Station | `KGAUTOMATION/2627/July/YASHRAJ GRAPHICS/KG2627070268/` containing `XML`, `Artpro Approved`, `Kreativ Files`, `Customer Files` |
+
+All four are filled by the worker. Nothing is clicked.
+
+---
+
+## Step 6 — who is allowed to create jobs
+
+The workflow transition is allowed to role **Gravure Intake**, and the worker's
+API user now holds that role, so the state advances on its own.
+
+For your staff, each person who should create jobs needs one Gravure role:
+ERPNext → **User** → open the user → **Roles** → **Add Row** → `Gravure Intake` →
+Save. `Gravure Viewer` exists for read-only access and cannot create, edit or
+delete anything.
+
+Anyone with such a role can use the jobs from any laptop, any browser:
+
+```
+https://krunal.kreativgravures.com/desk/gravures-custom/gravure-job
+```
+
+The manual button still exists: a user holding `Gravure Intake` sees **Create
+Folders** once the path is real. It is not needed — the worker already did it.
+
+---
+
+## What the worker will never do
+
+- write outside the folder named `KGAUTOMATION`
+- delete or rename anything
+- invent a customer name — a job with no customer is skipped and marked `BLOCKED`
+- write a path into ERPNext before the folder exists on disk
+
+---
+
+## Everyday operation
+
+| Task | How |
+|---|---|
+| See activity | Container Station → container → Logs |
+| Stop | Container Station → container → Stop |
+| Change the API key | re-run `make_worker_env.bat`, upload the new `worker.env`, restart the container |
+| Update code | replace the two `.py` files in `/share/Container/gravure-worker`, restart the container |
+| Change poll rate | edit **Poll interval** in Gravure Settings — no restart needed |
+| Debug one job only | `python -u /app/gravure_worker.py --once --only KG2627070268` |
+| Dry run (writes nothing) | `python -u /app/gravure_worker.py --dry-run` |
+
+The container restarts by itself after a NAS reboot if `restart: unless-stopped`
+is set (Option B sets it; check the same box in Option A).
+
+---
+
+## Step 7 — Artwork upload + one-click folder open (new in v1.2)
+
+### 7.1 What it does
+
+| Actor | Action | What happens |
+|---|---|---|
+| Operator (Intake / CS) | opens a job at `Folders Created` → **Files** tab | sees the upload panel |
+| | picks **Customer**, drops PDF/AI/CDR/ZIP | files uploaded **private** to ERPNext |
+| | | `Gravure File` rows created with `state = Pending` |
+| Worker (every 15 s) | picks up `Pending` rows | downloads each file, writes into the correct NAS subfolder |
+| | | verifies SHA-256 on disk, marks row `Received`, deletes the ERP copy |
+| | | appends a `Receive artwork / AUTO / DONE` stage row |
+| Operator | clicks **📁 Open folder** | Windows Explorer opens at the exact folder (`gravure:` protocol) |
+
+### 7.2 One-time setup per laptop
+
+1. Copy `worker/gravure-open-folder.reg` to the laptop.
+2. Double-click → **Yes** → **OK**. (Imports the `gravure:` protocol handler.)
+3. Done. The **Open folder** button in ERPNext now opens Explorer at the folder.
+
+> The handler calls `python -c "..."` so Python 3 must be on PATH.
+> The NAS share must be reachable as `\\KREATIV\KGAUTOMATION`.
+> If your NAS uses a different name, edit the `.reg` file before importing.
+
+### 7.3 Required ERPNext settings
+
+In **Gravure Settings**, fill:
+
+| Field | Value |
+|---|---|
+| **NAS root as Windows sees it** | `\\KREATIV\KGAUTOMATION` (the UNC path Windows sees) |
+| **File upload enabled** | ✅ ticked |
+
+The **NAS root** field (Linux path `/share/KGAUTOMATION`) is still used by the
+worker for writing. **NAS root as Windows sees it** is only used to build the
+`gravure:` link — leave it blank and the button is withheld rather than guessed.
+
+### 7.4 Roles
+
+The upload panel is visible to any user who can **write** the Gravure Job
+(roles `Gravure Intake` and `Gravure CS`). The `files` child table is read-only
+on the form — rows are created only by the panel and the worker, never typed.
+
+### 7.5 Deploy the updated worker
+
+The new worker code is `worker/gravure_worker.py` (version 1.2). To deploy:
+
+1. On the NAS, overwrite the two files in `/share/Container/gravure-worker/`:
+   - `gravure_worker.py`
+   - `folder_rule.py` (unchanged, but keep it in sync)
+2. Restart the `gravure-agent` (or `gravure-worker`) container.
+3. Check the logs for:
+   ```
+   worker 1.2 started · root=/share/KGAUTOMATION ... · LIVE
+   ```
+
+### 7.6 Test it end-to-end
+
+1. Open a job at `Folders Created` (e.g. `KG2627070268`).
+2. Click the **Files** tab → the panel appears.
+3. Drop a small test file (e.g. a 1-page PDF).
+4. Wait ~15 seconds, reload the job.
+5. The file row shows `state = Received`, `full_path` filled, `sha256` filled.
+6. Click **📁 Open folder** → Explorer opens at the exact folder.
+
+If step 6 does nothing, the `.reg` file was not imported on that laptop, or
+Python is not on PATH. Import it and try again.
+

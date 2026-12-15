@@ -1,0 +1,34 @@
+# Container Station -> Applications -> gravure-agent -> Edit -> paste this.
+#
+# This is the existing gravure-agent container, repurposed from the old inbound
+# FastAPI agent to the pull worker. Same container, same name, same NAS folder
+# layout — three things changed:
+#
+#   1. /app now mounts /share/Container/gravure-worker (where the 3 files live)
+#   2. command runs gravure_worker.py instead of pip install + main.py
+#   3. AGENT_* and the old key are gone; the ERP login lives in worker.env
+#
+# No pip, no ports used, no tunnel. It only dials OUT to ERPNext over HTTPS.
+#
+# Requirements in /share/Container/gravure-worker:
+#   gravure_worker.py
+#   folder_rule.py
+#   worker.env
+
+version: "3.8"
+services:
+  gravure-agent:
+    image: python:3.11-slim
+    working_dir: /app
+    volumes:
+      # the KGAUTOMATION shared folder — the worker writes job folders here
+      - /share/KGAUTOMATION:/share/KGAUTOMATION
+      # the 3 files: gravure_worker.py, folder_rule.py, worker.env
+      - /share/Container/gravure-worker:/app:ro
+    command: ["python", "-u", "/app/gravure_worker.py"]
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONDONTWRITEBYTECODE=1
+      - TZ=Asia/Kolkata
+    restart: unless-stopped
+    network_mode: host

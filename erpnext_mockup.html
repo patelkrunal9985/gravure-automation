@@ -1,0 +1,852 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ERPNext Desk — Gravure Job (mock)</title>
+<style>
+/* ============================================================
+   ERPNext / Frappe v15 Desk — static design mock.
+   This is NOT Frappe. It is a hand-built HTML replica of the
+   Desk list + form layout so the workflow can be reviewed
+   before any bench / DocType work starts.
+   ============================================================ */
+*{box-sizing:border-box}
+:root{
+  --bg:#f5f7fa; --card:#fff; --bd:#e2e6ef; --bd2:#d1d8e0; --bd3:#eef1f6;
+  --tx:#1f272e; --mut:#6b7280; --dim:#8d99a6;
+  --pri:#2490ef; --prih:#1a6fc4; --pribg:#e9f4fe; --pribd:#c5e2fb;
+  --grn:#2fb344; --grnbg:#e7f6e9; --grnbd:#c4e9c9;
+  --amb:#d98a12; --ambbg:#fdf4e4; --ambbd:#f5e0b8;
+  --red:#e24c4c; --redbg:#fdecec; --redbd:#f8d0d0;
+  --vio:#6b5bd2; --viobg:#f1efff; --viobd:#ddd8fa;
+  --r:8px; --mono:"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
+}
+html,body{margin:0}
+body{
+  font:13px/1.5 Inter,"Segoe UI",system-ui,-apple-system,sans-serif;
+  color:var(--tx);background:var(--bg);-webkit-font-smoothing:antialiased;
+}
+::selection{background:#cfe7fd}
+
+/* ---------- MOCK-ONLY TOOLBAR (not part of Frappe) ---------- */
+.mockbar{
+  position:sticky;top:0;z-index:200;display:flex;align-items:center;gap:10px;
+  padding:7px 14px;background:#111827;color:#94a3b8;font-size:12px;
+}
+.mockbar b{color:#fff;font-weight:650}
+.mockbar .tagm{
+  font:600 9.5px var(--mono);letter-spacing:.06em;padding:2px 7px;border-radius:5px;
+  background:#1e293b;border:1px solid #334155;color:#7dd3fc;
+}
+.mockbar .sp{flex:1}
+.mockbar .mbtn{
+  font:600 11.5px inherit;background:#1e293b;border:1px solid #334155;color:#cbd5e1;
+  padding:5px 11px;border-radius:6px;cursor:pointer;
+}
+.mockbar .mbtn:hover{background:#273449;color:#fff}
+.mockbar .mbtn.on{background:#0b3b46;border-color:#0e5c6b;color:#67e8f9}
+
+/* ---------- NAVBAR ---------- */
+.navbar{
+  position:sticky;top:35px;z-index:150;height:48px;background:#fff;
+  border-bottom:1px solid var(--bd);display:flex;align-items:center;gap:14px;padding:0 14px;
+}
+.nav-brand{display:flex;align-items:center;gap:9px;flex:none}
+.nav-logo{
+  width:26px;height:26px;border-radius:6px;display:grid;place-items:center;
+  background:linear-gradient(145deg,#2490ef,#1a6fc4);color:#fff;font-weight:800;font-size:11px;
+}
+.nav-site{font-size:12.5px;font-weight:600;color:#384a5c;white-space:nowrap}
+.nav-site span{font-weight:400;color:var(--dim)}
+.awesomebar{
+  flex:1;max-width:620px;display:flex;align-items:center;gap:8px;
+  background:#f5f7fa;border:1px solid var(--bd);border-radius:7px;padding:6px 11px;
+}
+.awesomebar svg{flex:none;opacity:.55}
+.awesomebar input{
+  border:0;background:none;outline:none;font:12.5px inherit;width:100%;color:var(--tx);
+}
+.awesomebar input::placeholder{color:var(--dim)}
+.nav-right{margin-left:auto;display:flex;align-items:center;gap:12px;flex:none}
+.nav-ico{
+  width:30px;height:30px;border-radius:7px;display:grid;place-items:center;
+  color:#5b6b7c;cursor:pointer;font-size:14px;
+}
+.nav-ico:hover{background:#f0f3f8}
+.nav-av{
+  width:28px;height:28px;border-radius:50%;display:grid;place-items:center;
+  background:#e8f3fd;border:1px solid var(--pribd);color:#1a6fc4;font-weight:700;font-size:10.5px;cursor:pointer;
+}
+
+/* ---------- PAGE ---------- */
+.page{max-width:1460px;margin:0 auto;padding:16px 16px 60px}
+
+/* ---------- BUTTONS ---------- */
+.btn{
+  font:600 12px inherit;background:#fff;border:1px solid var(--bd2);color:#384a5c;
+  padding:6px 12px;border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;
+  transition:background .1s,border-color .1s,color .1s;white-space:nowrap;
+}
+.btn:hover{background:#f7f9fc;border-color:#b9c4d2;color:var(--tx)}
+.btn.pri{background:var(--pri);border-color:var(--pri);color:#fff}
+.btn.pri:hover{background:var(--prih);border-color:var(--prih)}
+.btn.sm{padding:4px 9px;font-size:11px}
+.btn[disabled]{opacity:.45;cursor:not-allowed}
+.btn[disabled]:hover{background:#fff;border-color:var(--bd2);color:#384a5c}
+.btn .car{font-size:9px;opacity:.6;margin-left:2px}
+
+/* ---------- LIST VIEW ---------- */
+.lv-top{display:flex;align-items:center;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+.lv-title{font-size:18px;font-weight:650;letter-spacing:-.2px}
+.lv-sub{font-size:12px;color:var(--mut)}
+.lv-top .sp{flex:1}
+.lv-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.fchip{
+  font:600 11.5px inherit;background:#fff;border:1px solid var(--bd2);color:#4b5b6c;
+  padding:5px 10px;border-radius:6px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;
+}
+.fchip:hover{border-color:#b9c4d2}
+.fchip .x{color:var(--dim);font-size:11px}
+.fchip.add{border-style:dashed;color:var(--dim)}
+
+.tablewrap{background:#fff;border:1px solid var(--bd);border-radius:var(--r);overflow:hidden}
+table.lv{width:100%;border-collapse:collapse;font-size:12px}
+table.lv th{
+  text-align:left;padding:9px 12px;font-weight:650;font-size:11.5px;color:#4b5b6c;
+  background:#f8fafc;border-bottom:1px solid var(--bd);white-space:nowrap;
+}
+table.lv th.chk,table.lv td.chk{width:34px;text-align:center}
+table.lv td{padding:9px 12px;border-bottom:1px solid var(--bd3);color:#384a5c;vertical-align:middle}
+table.lv tbody tr{cursor:pointer}
+table.lv tbody tr:hover td{background:#f7fafd}
+table.lv tbody tr.sel td{background:var(--pribg)}
+table.lv td.mono{font-family:var(--mono);font-size:11.5px;color:#1a6fc4;font-weight:600}
+table.lv td .sub{display:block;font-size:10.5px;color:var(--dim);font-weight:400}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:middle}
+.dot.g{background:var(--grn)}.dot.a{background:var(--amb)}.dot.r{background:var(--red)}.dot.b{background:var(--pri)}.dot.n{background:var(--dim2,#c3ccd8)}
+.lv-foot{display:flex;align-items:center;gap:10px;padding:10px 12px;background:#f8fafc;font-size:11.5px;color:var(--mut);border-top:1px solid var(--bd)}
+
+/* ---------- FORM ---------- */
+.crumb{font-size:12px;color:var(--dim);margin-bottom:10px;display:flex;align-items:center;gap:6px}
+.crumb .sep{color:#c3ccd8}
+.crumb b{color:#384a5c;font-weight:600}
+
+.form-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.form-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.doc-title{font-size:20px;font-weight:650;letter-spacing:-.3px;font-family:var(--mono)}
+.ind{width:8px;height:8px;border-radius:50%;background:var(--amb);flex:none}
+.wfstate{
+  font:650 10.5px inherit;letter-spacing:.03em;padding:3px 9px;border-radius:20px;
+  background:var(--ambbg);border:1px solid var(--ambbd);color:var(--amb);
+}
+.toolbar{display:flex;gap:7px;flex-wrap:wrap;margin-left:auto;align-items:center}
+
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 322px;gap:14px;align-items:start}
+@media(max-width:1150px){.layout{grid-template-columns:1fr}}
+
+.card{background:var(--card);border:1px solid var(--bd);border-radius:var(--r);overflow:hidden}
+.card + .card{margin-top:14px}
+.cardhd{
+  padding:11px 14px;border-bottom:1px solid var(--bd);display:flex;align-items:center;gap:8px;
+  font-size:12px;font-weight:650;color:#384a5c;
+}
+.cardhd .r{margin-left:auto;font-size:11px;font-weight:500;color:var(--dim)}
+
+.tabs{display:flex;gap:2px;border-bottom:1px solid var(--bd);padding:0 8px;overflow-x:auto}
+.tab{
+  font:600 12px inherit;background:none;border:0;border-bottom:2px solid transparent;
+  color:var(--mut);padding:10px 12px;cursor:pointer;white-space:nowrap;
+}
+.tab:hover{color:#384a5c}
+.tab.on{color:var(--pri);border-bottom-color:var(--pri)}
+.tab .n{
+  font:700 9.5px var(--mono);margin-left:6px;padding:1px 5px;border-radius:5px;
+  background:#eef1f6;color:#6b7280;
+}
+.tab .n.red{background:var(--redbg);color:var(--red)}
+
+.sec{padding:14px}
+.sec + .sec{border-top:1px solid var(--bd3)}
+.sec-title{
+  font-size:10.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;
+  color:var(--dim);margin-bottom:11px;display:flex;align-items:center;gap:8px;
+}
+.sec-title .r{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:500;font-size:10.5px}
+
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:12px 20px}
+.fld{min-width:0}
+.fld .lbl{font-size:11px;color:var(--mut);margin-bottom:3px;display:flex;align-items:center;gap:6px}
+.fld .val{
+  font-size:12.5px;color:var(--tx);font-weight:550;
+  padding:6px 9px;background:#f8fafc;border:1px solid var(--bd3);border-radius:6px;
+  display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-height:30px;
+}
+.fld .val.unk{background:var(--redbg);border-color:var(--redbd);color:#b43232;font-weight:600}
+.fld .val .rid{font:500 10px var(--mono);color:var(--dim);font-weight:400}
+
+.pv{font:700 8.5px var(--mono);padding:1.5px 5px;border-radius:4px;letter-spacing:.05em;flex:none}
+.pv.so{background:var(--pribg);border:1px solid var(--pribd);color:#1a6fc4}
+.pv.dv{background:var(--viobg);border:1px solid var(--viobd);color:var(--vio)}
+.pv.un{background:var(--redbg);border:1px solid var(--redbd);color:var(--red)}
+
+/* child tables (grid) */
+.grid{width:100%;border-collapse:collapse;font-size:12px}
+.grid th{
+  text-align:left;padding:7px 10px;font-size:10.5px;font-weight:650;color:#6b7280;
+  background:#f8fafc;border-bottom:1px solid var(--bd);border-right:1px solid var(--bd3);white-space:nowrap;
+}
+.grid th:last-child{border-right:0}
+.grid td{
+  padding:7px 10px;border-bottom:1px solid var(--bd3);border-right:1px solid var(--bd3);
+  color:#384a5c;vertical-align:middle;
+}
+.grid td:last-child{border-right:0}
+.grid td.idx{color:var(--dim);font-family:var(--mono);font-size:10.5px;text-align:center;width:30px}
+.grid td.chk{width:28px;text-align:center}
+.grid td.mono{font-family:var(--mono);font-size:11px;color:#1a6fc4}
+.grid tr:last-child td{border-bottom:0}
+.grid tr:hover td{background:#f7fafd}
+.grid tr.sel td{background:var(--pribg)}
+.grid-tools{display:flex;gap:7px;padding:9px 12px;background:#f8fafc;border-top:1px solid var(--bd)}
+
+.pill{font:700 9.5px inherit;padding:2px 7px;border-radius:20px;letter-spacing:.03em;white-space:nowrap;display:inline-block}
+.pill.g{background:var(--grnbg);border:1px solid var(--grnbd);color:var(--grn)}
+.pill.a{background:var(--ambbg);border:1px solid var(--ambbd);color:var(--amb)}
+.pill.r{background:var(--redbg);border:1px solid var(--redbd);color:var(--red)}
+.pill.b{background:var(--pribg);border:1px solid var(--pribd);color:#1a6fc4}
+.pill.n{background:#f1f3f7;border:1px solid var(--bd2);color:#7a8797}
+.pill.v{background:var(--viobg);border:1px solid var(--viobd);color:var(--vio)}
+
+.note{
+  padding:10px 14px;font-size:11.5px;color:var(--mut);line-height:1.6;
+  background:#f8fafc;border-top:1px solid var(--bd3);
+}
+.note b{color:#384a5c;font-weight:650}
+.note .mono,.mono-inline{font-family:var(--mono);font-size:.94em;color:#4b5b6c}
+
+/* sidebar */
+.side .card{margin-top:0}
+.side{display:flex;flex-direction:column;gap:14px}
+.srow{display:flex;align-items:center;gap:9px;padding:9px 14px;font-size:12px;color:#384a5c;border-bottom:1px solid var(--bd3)}
+.srow:last-child{border-bottom:0}
+.srow .k{color:var(--dim);font-size:11.5px}
+.srow .r{margin-left:auto;font-family:var(--mono);font-size:11px;color:#1a6fc4;font-weight:600}
+.srow .r.txt{font-family:inherit;font-weight:550;color:#384a5c}
+.avat{
+  width:24px;height:24px;border-radius:50%;display:grid;place-items:center;
+  background:#e8f3fd;border:1px solid var(--pribd);color:#1a6fc4;font-weight:700;font-size:9.5px;flex:none;
+}
+.path{
+  font:11px var(--mono);color:#384a5c;padding:10px 14px;line-height:1.75;word-break:break-all;
+  border-bottom:1px solid var(--bd3);background:#fbfcfe;
+}
+.path .seg{color:#9aa8b6}
+.path .leaf{color:#1a6fc4;font-weight:600}
+.side .btn.wide{width:calc(100% - 28px);margin:10px 14px;justify-content:center}
+.wfact{display:flex;gap:7px;padding:10px 14px;flex-wrap:wrap}
+.wfact .btn{flex:1;justify-content:center}
+
+/* timeline */
+.tl{margin-top:14px}
+.tl-box{display:flex;gap:9px;padding:12px 14px;border-bottom:1px solid var(--bd3)}
+.tl-box .avat{width:26px;height:26px}
+.tl-input{
+  flex:1;border:1px solid var(--bd);border-radius:6px;padding:7px 10px;font:12.5px inherit;
+  resize:none;min-height:38px;outline:none;color:var(--tx);background:#fbfcfe;
+}
+.tl-input:focus{border-color:var(--pri);background:#fff}
+.tl-item{display:flex;gap:9px;padding:11px 14px;border-bottom:1px solid var(--bd3);font-size:12px;color:#4b5b6c}
+.tl-item:last-child{border-bottom:0}
+.tl-item .avat{width:24px;height:24px}
+.tl-item b{color:#384a5c;font-weight:650}
+.tl-item .t{color:var(--dim);font-size:11px;margin-left:5px}
+.tl-item .body{line-height:1.6}
+
+/* dropdown */
+.dd{position:relative}
+.dd-menu{
+  position:absolute;right:0;top:calc(100% + 5px);z-index:300;min-width:210px;
+  background:#fff;border:1px solid var(--bd);border-radius:7px;box-shadow:0 10px 30px -10px rgba(16,26,40,.25);
+  padding:5px;display:none;
+}
+.dd-menu.open{display:block}
+.dd-menu button{
+  display:block;width:100%;text-align:left;font:12px inherit;background:none;border:0;
+  padding:7px 10px;border-radius:5px;cursor:pointer;color:#384a5c;
+}
+.dd-menu button:hover{background:#f0f5fb;color:var(--tx)}
+.dd-menu button.dan{color:var(--red)}
+.dd-menu .sep{height:1px;background:var(--bd3);margin:5px 4px}
+
+/* toast */
+.toast{
+  position:fixed;left:50%;bottom:26px;transform:translate(-50%,16px);z-index:400;
+  background:#1f272e;color:#e8eefb;font-size:12.5px;font-weight:500;padding:10px 16px;
+  border-radius:8px;box-shadow:0 12px 40px -12px rgba(0,0,0,.4);
+  opacity:0;visibility:hidden;transition:.2s;max-width:min(92vw,620px);text-align:center;line-height:1.5;
+}
+.toast.show{opacity:1;visibility:visible;transform:translate(-50%,0)}
+
+.hide{display:none !important}
+</style>
+</head>
+<body>
+
+<div class="mockbar">
+  <span class="tagm">MOCK</span>
+  <b>ERPNext Desk</b>
+  <span>krunal.kreativgravures.com/desk</span>
+  <span class="sp"></span>
+  <button class="mbtn on" data-screen="list">1 &middot; List view</button>
+  <button class="mbtn" data-screen="form">2 &middot; Gravure Job form</button>
+  <button class="mbtn" data-screen="flow">3 &middot; Workflow</button>
+</div>
+
+<nav class="navbar">
+  <div class="nav-brand">
+    <div class="nav-logo">K</div>
+    <div class="nav-site">Kreativ Gravures <span>&middot; ERPNext</span></div>
+  </div>
+  <div class="awesomebar">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
+    <input placeholder="Search or type a command — try KG2627070283" value="">
+  </div>
+  <div class="nav-right">
+    <div class="nav-ico" title="Notifications">&#9679;</div>
+    <div class="nav-ico" title="Help">?</div>
+    <div class="nav-av" title="Signed in as Supervisor">SV</div>
+  </div>
+</nav>
+
+<div class="page">
+
+  <!-- ============================================================
+       SCREEN 1 — LIST VIEW
+       ============================================================ -->
+  <section id="scr-list">
+    <div class="lv-top">
+      <div>
+        <div class="lv-title">Gravure Job</div>
+        <div class="lv-sub">List view &middot; search by Sales Order number</div>
+      </div>
+      <div class="sp"></div>
+      <button class="btn">Export</button>
+      <button class="btn pri">+ Add Gravure Job</button>
+    </div>
+
+    <div class="lv-filters">
+      <button class="fchip">Stage <span class="x">is set</span></button>
+      <button class="fchip">Customer <span class="x">is set</span></button>
+      <button class="fchip">Modified <span class="x">Last 30 days</span></button>
+      <button class="fchip">Workflow state <span class="x">not Delivered</span></button>
+      <button class="fchip add">+ Filter</button>
+    </div>
+
+    <div class="tablewrap">
+      <table class="lv">
+        <thead>
+          <tr>
+            <th class="chk"><input type="checkbox"></th>
+            <th>Sales Order</th>
+            <th>Customer</th>
+            <th>Item</th>
+            <th>Stage</th>
+            <th>Workflow state</th>
+            <th>Owner</th>
+            <th>Modified</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr class="sel" data-open="form">
+            <td class="chk"><input type="checkbox" checked></td>
+            <td class="mono">KG2627070283</td>
+            <td>PRINTEN ENTERPRISE<span class="sub">TAJ ATTA 5KG</span></td>
+            <td>4C BOPP packaging</td>
+            <td>Trap / choke</td>
+            <td><span class="dot a"></span>Internal QC</td>
+            <td>prepress@kg</td>
+            <td>07:02</td>
+          </tr>
+          <tr>
+            <td class="chk"><input type="checkbox"></td>
+            <td class="mono">KG2627070276</td>
+            <td>Printen Enterprise<span class="sub">TAJ ATTA 5KG</span></td>
+            <td>4C BOPP packaging</td>
+            <td>ArtPro+ cleanup</td>
+            <td><span class="dot b"></span>Prepress</td>
+            <td>prepress@kg</td>
+            <td>06:48</td>
+          </tr>
+          <tr>
+            <td class="chk"><input type="checkbox"></td>
+            <td class="mono">KG2627099001</td>
+            <td>Demo &mdash; 9 colour<span class="sub">9C trial</span></td>
+            <td>9C trial</td>
+            <td>Image prep</td>
+            <td><span class="dot b"></span>Files Received</td>
+            <td>imaging@kg</td>
+            <td>06:31</td>
+          </tr>
+          <tr>
+            <td class="chk"><input type="checkbox"></td>
+            <td class="mono">KG2627070244</td>
+            <td>Shreeji Packaging<span class="sub">MASALA 1KG</span></td>
+            <td>6C PET</td>
+            <td>Awaiting approval</td>
+            <td><span class="dot a"></span>Awaiting Customer</td>
+            <td>cs@kg</td>
+            <td>Yesterday</td>
+          </tr>
+          <tr>
+            <td class="chk"><input type="checkbox"></td>
+            <td class="mono">KG2627070212</td>
+            <td>Balaji Foods<span class="sub">SNACKS 20G</span></td>
+            <td>5C BOPP</td>
+            <td>Delivered</td>
+            <td><span class="dot g"></span>Delivered</td>
+            <td>rip@kg</td>
+            <td>2 days ago</td>
+          </tr>
+          <tr>
+            <td class="chk"><input type="checkbox"></td>
+            <td class="mono">KG2627060998</td>
+            <td>Unverified draft<span class="sub">&mdash;</span></td>
+            <td>UNKNOWN</td>
+            <td>&mdash;</td>
+            <td><span class="dot r"></span>Draft &middot; blocked</td>
+            <td>intake@kg</td>
+            <td>3 days ago</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="lv-foot">
+        <span>Showing 6 of 6</span>
+        <span style="margin-left:auto">List settings &middot; 25 per page</span>
+      </div>
+    </div>
+
+    <div class="note" style="margin-top:14px;border:1px solid var(--bd);border-radius:var(--r)">
+      <b>Why this beats the old dashboard:</b> the Sales Order number is the document name, so the
+      record is the job. Search, permissions, filters and the audit trail are Frappe's, not ours.
+      The bottom row shows what happens when a field is <span class="pv un">UNKNOWN</span> &mdash; the job exists but is blocked at intake.
+    </div>
+  </section>
+
+  <!-- ============================================================
+       SCREEN 2 — FORM VIEW
+       ============================================================ -->
+  <section id="scr-form" class="hide">
+    <div class="crumb">
+      <span>Gravure Job</span><span class="sep">&rsaquo;</span><b>KG2627070283</b>
+    </div>
+
+    <div class="form-head">
+      <div>
+        <div class="form-title">
+          <span class="ind"></span>
+          <span class="doc-title">KG2627070283</span>
+          <span class="wfstate">Internal QC</span>
+        </div>
+        <div style="font-size:12px;color:var(--mut);margin-top:5px">
+          PRINTEN ENTERPRISE &middot; TAJ ATTA 5KG &middot; 4C BOPP packaging &middot; Ohio GT
+        </div>
+      </div>
+      <div class="toolbar">
+        <button class="btn" data-ej="folders">Create Folders</button>
+        <button class="btn" data-ej="convert">Convert to PDF</button>
+        <button class="btn" data-ej="prepress">Run Prepress</button>
+        <div class="dd">
+          <button class="btn" id="ddBtn">Actions <span class="car">&#9660;</span></button>
+          <div class="dd-menu" id="ddMenu">
+            <button data-ej="refresh">Refresh Files</button>
+            <button data-ej="openpath">Copy folder path</button>
+            <button data-ej="recreate">Recreate missing subfolders</button>
+            <div class="sep"></div>
+            <button data-ej="approval">Send for Approval</button>
+            <button data-ej="impose" disabled style="opacity:.45">Impose (needs approval)</button>
+            <div class="sep"></div>
+            <button class="dan" disabled style="opacity:.45">Delete job</button>
+          </div>
+        </div>
+        <button class="btn pri">Save</button>
+      </div>
+    </div>
+
+    <div class="layout">
+      <!-- ---- MAIN COLUMN ---- -->
+      <div>
+        <div class="card">
+          <div class="tabs">
+            <button class="tab on" data-tab="details">Details</button>
+            <button class="tab" data-tab="files">Files <span class="n">6</span></button>
+            <button class="tab" data-tab="stages">Stages <span class="n">12</span></button>
+            <button class="tab" data-tab="prov">Provenance <span class="n red">21</span></button>
+          </div>
+
+          <!-- DETAILS -->
+          <div id="tab-details">
+            <div class="sec">
+              <div class="sec-title">Sales order <span class="r">fetched from ERP &mdash; read only</span></div>
+              <div class="fields">
+                <div class="fld"><div class="lbl">Sales Order</div><div class="val">KG2627070283 <span class="pv so">SOURCE</span></div></div>
+                <div class="fld"><div class="lbl">Customer</div><div class="val">PRINTEN ENTERPRISE <span class="pv so">SOURCE</span></div></div>
+                <div class="fld"><div class="lbl">Item / Description</div><div class="val">TAJ ATTA 5KG <span class="pv so">SOURCE</span></div></div>
+                <div class="fld"><div class="lbl">Order Date</div><div class="val">2026-07-14 <span class="pv so">SOURCE</span></div></div>
+                <div class="fld"><div class="lbl">Qty</div><div class="val">120,000 m <span class="pv so">SOURCE</span></div></div>
+                <div class="fld"><div class="lbl">Substrate</div><div class="val">LDPE-White <span class="pv so">SOURCE</span></div></div>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-title">Cylinder &amp; engraving <span class="r">supplied to AE via SmartNames</span></div>
+              <div class="fields">
+                <div class="fld"><div class="lbl">Screen Ruling</div><div class="val">60 LPI <span class="pv dv">DERIVED</span> <span class="rid">machine.screenRuling</span></div></div>
+                <div class="fld"><div class="lbl">Cell Depth</div><div class="val">35 &micro;m <span class="pv dv">DERIVED</span> <span class="rid">machine.cellDepth</span></div></div>
+                <div class="fld"><div class="lbl">Cell Angle</div><div class="val">45&deg; <span class="pv dv">DERIVED</span> <span class="rid">machine.cellAngle</span></div></div>
+                <div class="fld"><div class="lbl">Wall Angle</div><div class="val">130&deg; <span class="pv dv">DERIVED</span> <span class="rid">machine.wallAngle</span></div></div>
+                <div class="fld"><div class="lbl">Cell Shape</div><div class="val">Quadrangular <span class="pv dv">DERIVED</span> <span class="rid">machine.cellShape</span></div></div>
+                <div class="fld"><div class="lbl">Cylinder &oslash;</div><div class="val">146.42 mm <span class="pv dv">DERIVED</span> <span class="rid">machine.cylDia</span></div></div>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-title">Prepress policy <span class="r">shopPolicy</span></div>
+              <div class="fields">
+                <div class="fld"><div class="lbl">Trap</div><div class="val">0.20 mm <span class="pv dv">DERIVED</span> <span class="rid">shopPolicy.trap</span></div></div>
+                <div class="fld"><div class="lbl">Choke</div><div class="val">0.00 mm <span class="pv dv">DERIVED</span> <span class="rid">shopPolicy.choke</span></div></div>
+                <div class="fld"><div class="lbl">Print Side</div><div class="val">REVERSE &middot; mirror <span class="pv dv">DERIVED</span> <span class="rid">shopPolicy.mirror</span></div></div>
+                <div class="fld"><div class="lbl">Eye Mark</div><div class="val">Centre <span class="pv dv">DERIVED</span> <span class="rid">shopPolicy.eyeMark</span></div></div>
+              </div>
+            </div>
+
+            <div class="sec">
+              <div class="sec-title">Missing &mdash; blocks submit <span class="r" style="color:var(--red)">4 of 21 shown</span></div>
+              <div class="fields">
+                <div class="fld"><div class="lbl">Delivery Date</div><div class="val unk">UNKNOWN <span class="pv un">UNKNOWN</span></div></div>
+                <div class="fld"><div class="lbl">Ship To Customer</div><div class="val unk">UNKNOWN <span class="pv un">UNKNOWN</span></div></div>
+                <div class="fld"><div class="lbl">Resolution</div><div class="val unk">UNKNOWN <span class="pv un">UNKNOWN</span></div></div>
+                <div class="fld"><div class="lbl">RIP Folder</div><div class="val unk">UNKNOWN <span class="pv un">UNKNOWN</span></div></div>
+              </div>
+            </div>
+
+            <div class="note">
+              <b>No guessing.</b> These four stop the job at intake &mdash; <span class="mono-inline">frappe.throw()</span>.
+              They are not defaulted and they are not sent to AE to be filled in later.
+            </div>
+          </div>
+
+          <!-- FILES -->
+          <div id="tab-files" class="hide">
+            <table class="grid">
+              <thead>
+                <tr>
+                  <th class="chk"></th><th style="width:30px">#</th>
+                  <th>File</th><th>Role</th><th>Size</th><th>sha256</th><th>Status</th><th></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="sel">
+                  <td class="chk"><input type="checkbox" checked></td><td class="idx">1</td>
+                  <td class="mono">KG2627070283_customer.cdr</td>
+                  <td>Customer</td><td>48.2 MB</td><td class="mono">9f3a7c&hellip;</td>
+                  <td><span class="pill b">RECEIVED</span></td>
+                  <td><button class="btn sm" data-ej="convert">Convert</button></td>
+                </tr>
+                <tr>
+                  <td class="chk"><input type="checkbox"></td><td class="idx">2</td>
+                  <td class="mono">KG2627070283_kreativ.pdf</td>
+                  <td>Kreativ</td><td>41.7 MB</td><td class="mono">4c81e2&hellip;</td>
+                  <td><span class="pill g">CONVERTED</span></td>
+                  <td><button class="btn sm" data-ej="openpath">Open</button></td>
+                </tr>
+                <tr>
+                  <td class="chk"><input type="checkbox"></td><td class="idx">3</td>
+                  <td class="mono">KG2627070283_artpro.pdf</td>
+                  <td>Artpro Approved</td><td>41.9 MB</td><td class="mono">7d02b9&hellip;</td>
+                  <td><span class="pill a">MANUAL</span></td>
+                  <td><button class="btn sm" data-ej="openpath">Open</button></td>
+                </tr>
+                <tr>
+                  <td class="chk"><input type="checkbox"></td><td class="idx">4</td>
+                  <td class="mono">KG2627070283_master.xml</td>
+                  <td>XML</td><td>4.1 KB</td><td class="mono">e1b7f4&hellip;</td>
+                  <td><span class="pill g">GENERATED</span></td>
+                  <td><button class="btn sm" data-ej="openpath">Open</button></td>
+                </tr>
+                <tr>
+                  <td class="chk"><input type="checkbox"></td><td class="idx">5</td>
+                  <td class="mono">CYL1_K.xml</td>
+                  <td>XML</td><td>1.9 KB</td><td class="mono">a90c13&hellip;</td>
+                  <td><span class="pill g">GENERATED</span></td>
+                  <td><button class="btn sm" data-ej="openpath">Open</button></td>
+                </tr>
+                <tr>
+                  <td class="chk"><input type="checkbox"></td><td class="idx">6</td>
+                  <td class="mono">CYL2_C.xml</td>
+                  <td>XML</td><td>1.9 KB</td><td class="mono">b41de8&hellip;</td>
+                  <td><span class="pill g">GENERATED</span></td>
+                  <td><button class="btn sm" data-ej="openpath">Open</button></td>
+                </tr>
+              </tbody>
+            </table>
+            <div class="grid-tools">
+              <button class="btn sm" data-ej="refresh">Refresh from NAS</button>
+              <button class="btn sm" data-ej="convert">Convert selected &rarr; AE</button>
+              <button class="btn sm" data-ej="openpath">Copy path</button>
+            </div>
+            <div class="note">
+              <b>Refresh from NAS</b> queues a directory listing &mdash; a browser cannot browse a network share.
+              <b>Convert</b> drops the file into the AE normalize hot folder; ArtPro+ writes PDF/X and the worker moves it into
+              <span class="mono-inline">Kreativ Files</span>.
+            </div>
+          </div>
+
+          <!-- STAGES -->
+          <div id="tab-stages" class="hide">
+            <table class="grid">
+              <thead>
+                <tr><th style="width:30px">#</th><th>Stage</th><th>Mode</th><th>Owner</th><th>Tool</th><th>Finished</th><th>State</th></tr>
+              </thead>
+              <tbody>
+                <tr><td class="idx">1</td><td>Create folders</td><td><span class="pill b">AUTO</span></td><td>worker</td><td class="mono">builtin</td><td>05:51:02</td><td><span class="pill g">DONE</span></td></tr>
+                <tr><td class="idx">2</td><td>Receive artwork</td><td><span class="pill a">MANUAL</span></td><td>intake</td><td>&mdash;</td><td>06:04:19</td><td><span class="pill g">DONE</span></td></tr>
+                <tr><td class="idx">3</td><td>Normalize CDR &rarr; PDF/X</td><td><span class="pill b">AUTO</span></td><td>AE</td><td class="mono">ArtPro+ Normalize</td><td>06:05:48</td><td><span class="pill g">DONE</span></td></tr>
+                <tr><td class="idx">4</td><td>Preflight</td><td><span class="pill b">AUTO</span></td><td>AE</td><td class="mono">AE Preflight</td><td>06:05:51</td><td><span class="pill g">DONE</span></td></tr>
+                <tr><td class="idx">5</td><td>Image prep</td><td><span class="pill a">MANUAL</span></td><td>imaging</td><td class="mono">Photoshop</td><td>06:31:10</td><td><span class="pill g">DONE</span></td></tr>
+                <tr><td class="idx">6</td><td>Trap / choke</td><td><span class="pill b">AUTO</span></td><td>AE</td><td class="mono">AE Trap &middot; SmartNames</td><td>07:02:44</td><td><span class="pill g">DONE</span></td></tr>
+                <tr><td class="idx">7</td><td>Marks &mdash; eye / tracker / reg</td><td><span class="pill b">AUTO</span></td><td>AE</td><td class="mono">AE Marks</td><td>07:02:51</td><td><span class="pill g">DONE</span></td></tr>
+                <tr><td class="idx">8</td><td>QC compare</td><td><span class="pill a">MANUAL</span></td><td>qc</td><td>&mdash;</td><td>&mdash;</td><td><span class="pill b">RUNNING</span></td></tr>
+                <tr><td class="idx">9</td><td>Send for approval</td><td><span class="pill b">AUTO</span></td><td>ERPNext</td><td class="mono">email</td><td>&mdash;</td><td><span class="pill n">PENDING</span></td></tr>
+                <tr><td class="idx">10</td><td>Step &amp; repeat</td><td><span class="pill b">AUTO</span></td><td>AE</td><td class="mono">AE StepRepeat</td><td>&mdash;</td><td><span class="pill r">BLOCKED</span></td></tr>
+                <tr><td class="idx">11</td><td>Slit marks + separations</td><td><span class="pill b">AUTO</span></td><td>AE</td><td class="mono">AE Output &middot; 1-bit TIFF</td><td>&mdash;</td><td><span class="pill r">BLOCKED</span></td></tr>
+                <tr><td class="idx">12</td><td>Submit to Navigator</td><td><span class="pill b">AUTO</span></td><td>worker</td><td class="mono">hot folder</td><td>&mdash;</td><td><span class="pill r">BLOCKED</span></td></tr>
+              </tbody>
+            </table>
+            <div class="note">
+              <b>9 of 12 auto.</b> Only image prep and QC compare are manual &mdash; plus receiving the artwork.
+              AE tickets do normalize, preflight, trap, marks, step &amp; repeat and separations.
+            </div>
+          </div>
+
+          <!-- PROVENANCE -->
+          <div id="tab-prov" class="hide">
+            <table class="grid">
+              <thead><tr><th>Tag</th><th>Meaning</th><th>Checked against</th></tr></thead>
+              <tbody>
+                <tr><td><span class="pv so">SOURCE</span></td><td>Value came from an ERP field, verbatim</td><td class="mono">erp field map</td></tr>
+                <tr><td><span class="pv dv">DERIVED</span></td><td>Computed by a named rule &mdash; the rule id is stored on the field</td><td class="mono">rules.json &middot; verified:true</td></tr>
+                <tr><td><span class="pv un">UNKNOWN</span></td><td>No verified source exists. The job stops here.</td><td class="mono">blocks submit</td></tr>
+              </tbody>
+            </table>
+            <div class="note">
+              A value seen in a generated file is not evidence. Every field carries where it came from, so the form
+              can always answer &ldquo;how do you know?&rdquo; &mdash; or refuse to answer.
+            </div>
+          </div>
+        </div>
+
+        <!-- TIMELINE -->
+        <div class="card tl">
+          <div class="cardhd">Activity <span class="r">audit trail &mdash; server side</span></div>
+          <div class="tl-box">
+            <div class="avat">SV</div>
+            <textarea class="tl-input" placeholder="Write a comment, or use @ to mention&hellip;"></textarea>
+          </div>
+          <div class="tl-item"><div class="avat">AE</div><div class="body"><b>Automation Engine</b> completed <b>Marks &mdash; eye / tracker / reg</b><span class="t">07:02</span><br><span style="color:var(--dim)">4 marks placed &middot; ticket gravure_4c_v7</span></div></div>
+          <div class="tl-item"><div class="avat">AE</div><div class="body"><b>Automation Engine</b> completed <b>Trap / choke</b><span class="t">07:02</span><br><span style="color:var(--dim)">trap 0.20 mm &middot; choke 0.00 mm &middot; via SmartNames</span></div></div>
+          <div class="tl-item"><div class="avat">PS</div><div class="body"><b>imaging@kg</b> saved <b>Image prep</b><span class="t">06:31</span><br><span style="color:var(--dim)">resample 300 dpi &middot; output detected in Artpro Approved</span></div></div>
+          <div class="tl-item"><div class="avat">W</div><div class="body"><b>worker</b> converted <b>KG2627070283_customer.cdr</b><span class="t">06:05</span><br><span style="color:var(--dim)">CDR &rarr; PDF/X &middot; 41.7 MB &middot; sha256 4c81e2&hellip; &rarr; Kreativ Files</span></div></div>
+          <div class="tl-item"><div class="avat">W</div><div class="body"><b>worker</b> created job folders<span class="t">05:51</span><br><span style="color:var(--dim)">2627 / July / PRINTEN ENTERPRISE / KG2627070283</span></div></div>
+        </div>
+      </div>
+
+      <!-- ---- SIDEBAR ---- -->
+      <div class="side">
+        <div class="card">
+          <div class="cardhd">Workflow</div>
+          <div class="srow"><span class="k">State</span><span class="r txt"><span class="pill a">Internal QC</span></span></div>
+          <div class="wfact">
+            <button class="btn" data-ej="approval">Send for Approval</button>
+            <button class="btn" disabled>Reject</button>
+          </div>
+          <div class="note" style="border-top:1px solid var(--bd3)">
+            Workflow actions are server-side and permission-checked &mdash; not a JS array.
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="cardhd">Job folder</div>
+          <div class="path">
+            <span class="seg">/share/</span>KGAUTOMATION<span class="seg">/2627/July/</span><br>
+            <span class="seg">PRINTEN ENTERPRISE/</span><br>
+            <span class="leaf">KG2627070283</span>
+          </div>
+          <button class="btn wide" data-ej="openpath">Copy path</button>
+          <div class="note" style="border-top:1px solid var(--bd3);margin-top:10px">
+            XML &middot; Artpro Approved &middot; Kreativ Files &middot; Customer Files
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="cardhd">Esko Automation Engine</div>
+          <div class="srow"><span class="dot g"></span><span>Hot folder</span><span class="r">watching</span></div>
+          <div class="srow"><span class="k">Ticket</span><span class="r">gravure_4c_v7</span></div>
+          <div class="srow"><span class="k">Params via</span><span class="r">SmartNames</span></div>
+          <div class="srow"><span class="k">ArtPro+</span><span class="r">licensed</span></div>
+        </div>
+
+        <div class="card">
+          <div class="cardhd">Worker</div>
+          <div class="srow"><span class="dot g"></span><span>gravure-worker</span><span class="r">idle</span></div>
+          <div class="srow"><span class="k">Last poll</span><span class="r">4s ago</span></div>
+          <div class="srow"><span class="k">Root guard</span><span class="r">KGAUTOMATION</span></div>
+          <div class="note" style="border-top:1px solid var(--bd3)">
+            Worker pulls from ERPNext &mdash; no inbound port, no tunnel, no mount.
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="cardhd">Assigned to</div>
+          <div class="srow"><div class="avat">QC</div><span>qc@kreativgravures</span><span class="r txt">QC</span></div>
+          <div class="srow"><span class="k">Tags</span><span class="r txt">4C &middot; BOPP</span></div>
+          <div class="srow"><span class="k">Attachments</span><span class="r">6</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================
+       SCREEN 3 — WORKFLOW
+       ============================================================ -->
+  <section id="scr-flow" class="hide">
+    <div class="lv-top">
+      <div>
+        <div class="lv-title">Workflow &mdash; Gravure Job</div>
+        <div class="lv-sub">Frappe Workflow doctype &middot; every transition permission-checked</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <table class="grid">
+        <thead><tr><th style="width:34px">#</th><th>State</th><th>Owner role</th><th>Doc status</th><th>Allow edit</th><th>What happens</th></tr></thead>
+        <tbody>
+          <tr><td class="idx">1</td><td><span class="pill n">Draft</span></td><td>intake</td><td>Draft</td><td>Yes</td><td>Sales Order linked, fields fetched, provenance checked</td></tr>
+          <tr><td class="idx">2</td><td><span class="pill b">Folders Created</span></td><td>worker</td><td>Draft</td><td>Yes</td><td><span class="mono-inline">Create Folders</span> &rarr; folder rule applied on NAS</td></tr>
+          <tr><td class="idx">3</td><td><span class="pill b">Files Received</span></td><td>intake</td><td>Draft</td><td>Yes</td><td>Customer artwork lands in <span class="mono-inline">Customer Files</span></td></tr>
+          <tr><td class="idx">4</td><td><span class="pill b">Converted</span></td><td>AE</td><td>Draft</td><td>Yes</td><td>CDR/AI &rarr; PDF/X via ArtPro+ Normalize &rarr; <span class="mono-inline">Kreativ Files</span></td></tr>
+          <tr><td class="idx">5</td><td><span class="pill v">Prepress</span></td><td>AE</td><td>Draft</td><td>No</td><td>Trap, marks, preflight tickets running</td></tr>
+          <tr><td class="idx">6</td><td><span class="pill a">Internal QC</span></td><td>qc</td><td>Draft</td><td>No</td><td>Compare against proof; manual sign-off</td></tr>
+          <tr><td class="idx">7</td><td><span class="pill a">Awaiting Customer</span></td><td>cs</td><td>Draft</td><td>No</td><td>Proof emailed + portal link; approval recorded</td></tr>
+          <tr><td class="idx">8</td><td><span class="pill g">Approved</span></td><td>cs</td><td>Submitted</td><td>No</td><td>Customer approval captured with timestamp + file hash</td></tr>
+          <tr><td class="idx">9</td><td><span class="pill g">Imposed</span></td><td>AE</td><td>Submitted</td><td>No</td><td>Step &amp; repeat + slit marks + separations</td></tr>
+          <tr><td class="idx">10</td><td><span class="pill g">Ready to Engrave</span></td><td>worker</td><td>Submitted</td><td>No</td><td>Package dropped in Navigator / RIP hot folder</td></tr>
+          <tr><td class="idx">11</td><td><span class="pill g">Delivered</span></td><td>cs</td><td>Submitted</td><td>No</td><td>Cylinders confirmed; job closed</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card" style="margin-top:14px">
+      <div class="cardhd">Roles &mdash; enforced server side</div>
+      <table class="grid">
+        <thead><tr><th>Role</th><th>Sees</th><th>Can transition</th></tr></thead>
+        <tbody>
+          <tr><td><b>Intake</b></td><td>Draft &rarr; Files Received</td><td>Create folders, upload, convert request</td></tr>
+          <tr><td><b>Prepress</b></td><td>Prepress &rarr; Internal QC</td><td>Re-run AE tickets, edit trap values</td></tr>
+          <tr><td><b>Imaging</b></td><td>Files Received &rarr; Prepress</td><td>Upload prepped image, mark stage done</td></tr>
+          <tr><td><b>QC</b></td><td>Internal QC</td><td>Pass to approval, or raise exception</td></tr>
+          <tr><td><b>CS</b></td><td>Awaiting Customer &rarr; Delivered</td><td>Send proof, record approval, close</td></tr>
+          <tr><td><b>Engraving</b></td><td>Ready to Engrave &rarr; Delivered</td><td>Confirm cylinder output</td></tr>
+          <tr><td><b>Supervisor</b></td><td>All</td><td>All transitions, including override with reason</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="note" style="margin-top:14px;border:1px solid var(--bd);border-radius:var(--r)">
+      <b>This replaces three things you are currently faking:</b> the client-side login, the
+      <span class="mono-inline">localStorage</span> audit log, and the <span class="mono-inline">ROLES</span> array in JavaScript.
+    </div>
+  </section>
+
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $  = (s,r=document)=>r.querySelector(s);
+const $$ = (s,r=document)=>[...r.querySelectorAll(s)];
+
+let toastTimer;
+function toast(msg){
+  const el = $("#toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>el.classList.remove("show"), 3200);
+}
+
+/* mock screen switcher */
+$$(".mockbar .mbtn").forEach(b=>{
+  b.addEventListener("click", ()=>{
+    $$(".mockbar .mbtn").forEach(x=>x.classList.toggle("on", x===b));
+    ["list","form","flow"].forEach(k=>{
+      const s = $("#scr-"+k);
+      if(s) s.classList.toggle("hide", k !== b.dataset.screen);
+    });
+    window.scrollTo({top:0,behavior:"instant"});
+  });
+});
+
+/* form tabs */
+$$("[data-tab]").forEach(b=>{
+  b.addEventListener("click", ()=>{
+    $$("[data-tab]").forEach(x=>x.classList.toggle("on", x===b));
+    ["details","files","stages","prov"].forEach(k=>{
+      const p = $("#tab-"+k);
+      if(p) p.classList.toggle("hide", k !== b.dataset.tab);
+    });
+  });
+});
+
+/* list row -> form */
+$$("table.lv tbody tr").forEach(tr=>{
+  tr.addEventListener("click", e=>{
+    if(e.target.closest("input")) return;
+    $("#scr-list").classList.add("hide");
+    $("#scr-form").classList.remove("hide");
+    $$(".mockbar .mbtn").forEach(x=>x.classList.toggle("on", x.dataset.screen==="form"));
+    window.scrollTo({top:0,behavior:"instant"});
+  });
+});
+
+/* dropdown */
+const ddBtn = $("#ddBtn"), ddMenu = $("#ddMenu");
+ddBtn.addEventListener("click", e=>{ e.stopPropagation(); ddMenu.classList.toggle("open"); });
+document.addEventListener("click", ()=>ddMenu.classList.remove("open"));
+
+/* action buttons */
+const MSG = {
+  folders : "Queued · folder rule → 2627 / July / PRINTEN ENTERPRISE / KG2627070283",
+  refresh : "Queued · worker is listing the NAS folder. The grid updates when it answers.",
+  convert : "Queued · AE normalize ticket · CDR → PDF/X → Kreativ Files",
+  prepress: "Queued · AE ticket gravure_4c_v7 · preflight, trap, marks, step & repeat",
+  approval: "ERPNext · proof emailed and approval record created. State → Awaiting Customer",
+  impose  : "Blocked · step & repeat needs an approved proof first.",
+  openpath: "Path copied — press Win+E, then Ctrl+V",
+  recreate: "Queued · worker will add any missing subfolder. Existing folders are never deleted."
+};
+
+document.addEventListener("click", e=>{
+  const b = e.target.closest("[data-ej]");
+  if(!b) return;
+  const k = b.dataset.ej;
+  if(b.disabled){ toast(MSG.impose); return; }
+  if(k === "openpath"){
+    const p = "\\\\100.114.232.106\\KGAUTOMATION\\2627\\July\\PRINTEN ENTERPRISE\\KG2627070283";
+    if(navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(p).catch(()=>{});
+  }
+  toast(MSG[k] || "Queued.");
+});
+</script>
+</body>
+</html>

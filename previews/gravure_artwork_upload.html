@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Gravure Job — artwork upload (proposal v2)</title>
+<style>
+  :root{
+    --ink:#1f272e; --muted:#7c8691; --line:#e3e6ea; --bg:#f5f6f8;
+    --card:#fff; --accent:#2490ef; --soft:#f8f9fa; --empty:#9aa4ae;
+    --ok:#1c7c3f; --okbg:#e6f6ec; --warn:#a35a00; --warnbg:#fff4e5;
+    --err:#b42318; --errbg:#fdeceb; --mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;}
+  .page{max-width:1240px;margin:0 auto;padding:24px 20px 60px}
+  .kicker{font-size:12px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;
+          color:var(--muted);margin:30px 0 10px}
+  .kicker:first-child{margin-top:0}
+  .kicker b{color:var(--ink)}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;
+        box-shadow:0 1px 2px rgba(20,30,40,.04);overflow:hidden}
+  .card-head{display:flex;align-items:center;gap:10px;padding:12px 18px;
+             border-bottom:1px solid var(--line);flex-wrap:wrap}
+  .crumb{color:var(--muted);font-size:13px}
+  .title{font-size:16px;font-weight:600;letter-spacing:-.01em}
+  .pill{font-size:12px;font-weight:600;padding:3px 9px;border-radius:20px;
+        background:#eaf4fe;color:#1a73c9;border:1px solid #cfe6fb}
+  .head-actions{margin-left:auto;display:flex;gap:8px;align-items:center}
+  .btn{font-size:12.5px;padding:6px 11px;border:1px solid var(--line);border-radius:7px;
+       background:#fff;color:var(--ink);cursor:default}
+  .btn.primary{background:var(--ink);color:#fff;border-color:var(--ink)}
+  .chip{font-size:11.5px;font-weight:600;padding:3px 8px;border-radius:5px;
+        background:var(--warnbg);color:var(--warn);border:1px solid #f3d9b3}
+  .chip.ok{background:var(--okbg);color:var(--ok);border-color:#c6e6d0}
+  .tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);padding:0 14px}
+  .tab{padding:10px 14px;font-size:13px;color:var(--muted);border-bottom:2px solid transparent}
+  .tab.active{color:var(--ink);font-weight:600;border-bottom-color:var(--accent)}
+  .body{padding:18px}
+
+  .banner{display:flex;align-items:flex-start;gap:10px;margin:0 0 16px;padding:11px 14px;
+          border-radius:8px;font-size:13px;border:1px solid}
+  .banner.wait{background:var(--warnbg);border-color:#f3d9b3;color:#7a4600}
+  .banner.ok{background:var(--okbg);border-color:#c6e6d0;color:#175c30}
+  .banner.info{background:#eef5fd;border-color:#cfe1f7;color:#1c4f80}
+  .banner b{font-weight:700}
+
+  .grid2{display:grid;grid-template-columns:1.35fr 1fr;gap:22px}
+  .field{margin-bottom:14px}
+  .field label{display:block;font-size:11.5px;color:var(--muted);margin-bottom:4px;
+               text-transform:uppercase;letter-spacing:.05em;font-weight:600}
+  .val{font-size:13.5px;padding:7px 10px;border-radius:6px;background:var(--soft);
+       border:1px solid #eef0f3;word-break:break-all}
+  .val.mono{font-family:var(--mono);font-size:12.5px}
+  .sel{display:flex;align-items:center;justify-content:space-between;
+       font-size:13.5px;padding:7px 10px;border-radius:6px;background:#fff;
+       border:1px solid #d7dce1}
+  .sel span{color:var(--muted);font-size:11px}
+  .drop{border:1.5px dashed #c2ccd6;border-radius:9px;background:#fcfdfe;
+        padding:26px 18px;text-align:center;color:var(--muted)}
+  .drop .big{font-size:13.5px;color:var(--ink);font-weight:600;margin-bottom:4px}
+  .drop .sub{font-size:12px}
+  .rules{font-size:12.5px;color:#4a5a6a;padding-left:0;list-style:none;margin:0}
+  .rules li{display:flex;gap:8px;padding:6px 0;border-bottom:1px solid #f1f3f5}
+  .rules li:last-child{border-bottom:0}
+  .rules .k{color:var(--muted);min-width:96px;flex:0 0 96px}
+
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.05em;
+     color:var(--muted);padding:8px 9px;border-bottom:1px solid var(--line);font-weight:600;
+     white-space:nowrap}
+  td{padding:9px;border-bottom:1px solid #f1f3f5;vertical-align:top}
+  .tag{font-size:11px;font-weight:600;padding:2px 7px;border-radius:5px;white-space:nowrap}
+  .ok{background:var(--okbg);color:var(--ok)}
+  .warn{background:var(--warnbg);color:var(--warn)}
+  .err{background:var(--errbg);color:var(--err)}
+  .neutral{background:#eef2f7;color:#4a5a6a}
+  code{font:12px/1.5 var(--mono);color:#3b4a58;word-break:break-all}
+  .fname{font-weight:600}
+  .note{font-size:11.5px;color:var(--muted)}
+  .strip{display:flex;gap:26px;padding:12px 18px;border-top:1px solid var(--line);
+         background:#fbfcfd;font-size:12.5px;color:var(--muted);flex-wrap:wrap}
+  .strip b{color:var(--ink)}
+  .step{display:flex;gap:12px;padding:10px 0;border-bottom:1px solid #f1f3f5}
+  .step:last-child{border-bottom:0}
+  .num{flex:0 0 22px;height:22px;border-radius:50%;background:#eef2f7;color:#4a5a6a;
+       font-size:11.5px;font-weight:700;display:flex;align-items:center;justify-content:center}
+  .step.done .num{background:var(--okbg);color:var(--ok)}
+  .step.now .num{background:#eaf4fe;color:#1a73c9}
+  .step .t{font-size:13px;font-weight:600}
+  .step .s{font-size:12px;color:var(--muted)}
+  .rev{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;
+       color:#1a73c9;background:#eaf4fe;border:1px solid #cfe6fb;border-radius:5px;padding:2px 7px}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="kicker">Revised per your answers — <b>no gate</b>, <b>ERP copy deleted after verified write</b>, uploads by <b>Intake + CS</b> <span class="rev">v2</span></div>
+
+  <!-- ===================== SCREEN 1 ===================== -->
+  <div class="kicker">Screen 1: nothing uploaded yet. The button is <b>live</b> — it is a human attestation, not a gate.</div>
+
+  <div class="card">
+    <div class="card-head">
+      <span class="crumb">Gravure Job /</span>
+      <span class="title">KG2627070268</span>
+      <span class="pill">Folders Created</span>
+      <div class="head-actions">
+        <span class="chip">0 files in folder</span>
+        <span class="btn">Put on Hold</span>
+        <span class="btn primary">Receive Artwork</span>
+      </div>
+    </div>
+    <div class="tabs">
+      <span class="tab">Details</span><span class="tab">Stages</span>
+      <span class="tab active">Files</span><span class="tab">Parameters</span>
+    </div>
+    <div class="body">
+
+      <div class="banner wait">
+        ⚠ <b>No file has reached the folder yet.</b> You can still press
+        <b>Receive Artwork</b> — it records that you say the artwork arrived. The
+        Files tab will keep showing what is actually there, so the two can disagree.
+      </div>
+
+      <div class="grid2">
+        <div>
+          <div class="field">
+            <label>Files land in</label>
+            <div class="val mono">/share/KGAUTOMATION/2627/July/YASHRAJ GRAPHICS/KG2627070268/<b>Customer Files</b></div>
+            <div class="note">Derived from the Sales Order. Never typed, never editable.</div>
+          </div>
+          <div class="field">
+            <label>Upload as</label>
+            <div class="sel">Customer <span>▼</span></div>
+            <div class="note">Customer · Kreativ · Artpro Approved — each maps to one fixed folder.</div>
+          </div>
+          <div class="drop">
+            <div class="big">Drop artwork here, or click to browse</div>
+            <div class="sub">PDF · AI · CDR · ZIP — any size, no limit on this site</div>
+          </div>
+        </div>
+        <div>
+          <div class="field" style="margin-bottom:6px"><label>How it works</label></div>
+          <ul class="rules">
+            <li><span class="k">Any laptop</span><span>Only needs ERPNext in a browser. No VPN, no mapped drive, no office network.</span></li>
+            <li><span class="k">Two hops</span><span>Browser → ERPNext → the NAS worker copies it into the folder within 15 s.</span></li>
+            <li><span class="k">Checked</span><span>The worker re-computes SHA-256 after writing. A mismatch is marked Failed and the file is kept.</span></li>
+            <li><span class="k">No overwrite</span><span>A second file with the same name is stored as <code>_v2</code>. Nothing is replaced or deleted on the NAS.</span></li>
+            <li><span class="k">ERP copy</span><span>Deleted only after the write is verified. A failed write keeps it.</span></li>
+          </ul>
+        </div>
+      </div>
+
+      <div style="margin-top:20px">
+        <div class="field" style="margin-bottom:8px"><label>Artwork in this job</label></div>
+        <table>
+          <tr><th>File</th><th>Role</th><th>Size</th><th>NAS copy</th><th>State</th></tr>
+          <tr><td colspan="5" style="padding:22px 9px;text-align:center;color:var(--empty)">
+            No files yet. Nothing has been received for this job.</td></tr>
+        </table>
+      </div>
+    </div>
+    <div class="strip">
+      <span>button: <b>enabled</b></span>
+      <span>shows: <b>“0 files in folder”</b> beside it</span>
+      <span>if pressed: <b>state → Files Received, with 0 files</b></span>
+    </div>
+  </div>
+
+  <!-- ===================== SCREEN 2 ===================== -->
+  <div class="kicker">Screen 2: three uploaded, worker has copied two. One is still in transit.</div>
+
+  <div class="card">
+    <div class="card-head">
+      <span class="crumb">Gravure Job /</span>
+      <span class="title">KG2627070268</span>
+      <span class="pill">Folders Created</span>
+      <div class="head-actions">
+        <span class="chip">2 of 3 in folder</span>
+        <span class="btn">Put on Hold</span>
+        <span class="btn primary">Receive Artwork</span>
+      </div>
+    </div>
+    <div class="tabs">
+      <span class="tab">Details</span><span class="tab">Stages</span>
+      <span class="tab active">Files</span><span class="tab">Parameters</span>
+    </div>
+    <div class="body">
+      <div class="banner info">
+        ⓘ 2 of 3 files are in the folder. <code>SHAKTI_ONION_50KG_FRONT.ai</code> is
+        still being copied — it will appear on its own. You do not have to wait to press the button.
+      </div>
+
+      <div class="grid2">
+        <div>
+          <div class="field">
+            <label>Files land in</label>
+            <div class="val mono">/share/KGAUTOMATION/2627/July/YASHRAJ GRAPHICS/KG2627070268/<b>Customer Files</b></div>
+          </div>
+          <div class="field">
+            <label>Upload as</label>
+            <div class="sel">Customer <span>▼</span></div>
+          </div>
+          <div class="drop">
+            <div class="big">Drop more artwork here</div>
+            <div class="sub">Adding a revised file creates version 2 — the first one stays</div>
+          </div>
+        </div>
+        <div>
+          <div class="field" style="margin-bottom:6px"><label>Progress</label></div>
+          <div class="step done">
+            <div class="num">1</div>
+            <div><div class="t">Uploaded to ERPNext</div><div class="s">3 files · held against the job</div></div>
+          </div>
+          <div class="step done">
+            <div class="num">2</div>
+            <div><div class="t">Copied to the NAS</div><div class="s">2 of 3 · SHA-256 matches · ERP copy deleted</div></div>
+          </div>
+          <div class="step now">
+            <div class="num">3</div>
+            <div><div class="t">Still to copy</div><div class="s">1 file in transit</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div style="margin-top:20px">
+        <div class="field" style="margin-bottom:8px"><label>Artwork in this job <span class="note">(example file names)</span></label></div>
+        <table>
+          <tr><th>File</th><th>Role</th><th>Size</th><th>NAS copy</th><th>State</th></tr>
+          <tr>
+            <td class="fname">YASHRAJ_SHAKTI_ONION_50KG_BACK.pdf</td>
+            <td>Customer</td><td>18.4 MB</td>
+            <td><code>…/Customer Files/YASHRAJ_SHAKTI_ONION_50KG_BACK.pdf</code><br><span class="note">sha 3f9a…c21e · verified</span></td>
+            <td><span class="tag ok">Received</span></td>
+          </tr>
+          <tr>
+            <td class="fname">colour_reference.jpg</td>
+            <td>Customer</td><td>2.1 MB</td>
+            <td><code>…/Customer Files/colour_reference.jpg</code><br><span class="note">sha 81be…07aa · verified</span></td>
+            <td><span class="tag ok">Received</span></td>
+          </tr>
+          <tr>
+            <td class="fname">SHAKTI_ONION_50KG_FRONT.ai</td>
+            <td>Customer</td><td>41.2 MB</td>
+            <td><span class="note">not written yet · still in ERPNext</span></td>
+            <td><span class="tag warn">Waiting for NAS</span></td>
+          </tr>
+        </table>
+      </div>
+    </div>
+    <div class="strip">
+      <span>button: <b>enabled</b></span>
+      <span>ERP copy: <b>kept until verified</b></span>
+      <span>files in folder: <b>2</b></span>
+    </div>
+  </div>
+
+  <!-- ===================== SCREEN 3 ===================== -->
+  <div class="kicker">Screen 3: all copied and verified. The ERPNext copies are gone; the NAS is now the only copy.</div>
+
+  <div class="card">
+    <div class="card-head">
+      <span class="crumb">Gravure Job /</span>
+      <span class="title">KG2627070268</span>
+      <span class="pill">Files Received</span>
+      <div class="head-actions">
+        <span class="chip ok">3 files in folder</span>
+        <span class="btn">Put on Hold</span>
+        <span class="btn primary">Convert to PDF</span>
+      </div>
+    </div>
+    <div class="tabs">
+      <span class="tab">Details</span><span class="tab">Stages</span>
+      <span class="tab active">Files</span><span class="tab">Parameters</span>
+    </div>
+    <div class="body">
+      <div class="banner ok">
+        ✓ 3 files verified in <code>…/KG2627070268/Customer Files</code>. The ERPNext
+        copies were deleted after verification — the row below is now the only record,
+        and the bytes live on the NAS.
+      </div>
+
+      <div class="field">
+        <label>Artwork in this job <span class="note">(example file names)</span></label>
+        <table>
+          <tr><th>File</th><th>Role</th><th>Size</th><th>NAS copy</th><th>Version</th><th>State</th></tr>
+          <tr>
+            <td class="fname">YASHRAJ_SHAKTI_ONION_50KG_BACK.pdf</td>
+            <td>Customer</td><td>18.4 MB</td>
+            <td><code>…/Customer Files/YASHRAJ_SHAKTI_ONION_50KG_BACK.pdf</code><br><span class="note">sha 3f9a…c21e</span></td>
+            <td>v1</td><td><span class="tag ok">Received</span></td>
+          </tr>
+          <tr>
+            <td class="fname">colour_reference.jpg</td>
+            <td>Customer</td><td>2.1 MB</td>
+            <td><code>…/Customer Files/colour_reference.jpg</code><br><span class="note">sha 81be…07aa</span></td>
+            <td>v1</td><td><span class="tag ok">Received</span></td>
+          </tr>
+          <tr>
+            <td class="fname">SHAKTI_ONION_50KG_FRONT.ai</td>
+            <td>Customer</td><td>41.2 MB</td>
+            <td><code>…/Customer Files/SHAKTI_ONION_50KG_FRONT.ai</code><br><span class="note">sha 9d20…4f13</span></td>
+            <td>v1</td><td><span class="tag ok">Received</span></td>
+          </tr>
+          <tr>
+            <td class="fname">SHAKTI_ONION_50KG_BACK_revised.pdf</td>
+            <td>Customer</td><td>19.0 MB</td>
+            <td><code>…/Customer Files/SHAKTI_ONION_50KG_BACK_revised.pdf</code></td>
+            <td>v2</td><td><span class="tag neutral">Manual</span></td>
+          </tr>
+          <tr>
+            <td class="fname">SHAKTI_ONION_50KG_BACK.pdf</td>
+            <td>Customer</td><td>18.4 MB</td>
+            <td><span class="note">write failed — wait, see note below</span></td>
+            <td>—</td><td><span class="tag err">Failed</span></td>
+          </tr>
+        </table>
+        <div class="note" style="margin-top:8px">
+          A <b>Failed</b> row keeps its ERPNext copy on purpose — nothing is deleted until the write is proven.
+        </div>
+      </div>
+    </div>
+    <div class="strip">
+      <span>button was: <b>Receive Artwork</b></span>
+      <span>now at: <b>Files Received</b></span>
+      <span>ERP copies: <b>deleted after verify</b></span>
+    </div>
+  </div>
+
+  <!-- ===================== FACTS ===================== -->
+  <div class="kicker">What changes because of your three answers</div>
+  <div class="card">
+    <div class="body">
+      <table>
+        <tr><th style="width:220px">Your answer</th><th>Consequence, stated plainly</th></tr>
+        <tr>
+          <td><b>No gate</b></td>
+          <td>No new fields, no workflow condition — the plan gets simpler. The cost: <b>“Files Received” stops meaning “files arrived”</b>. It means a person pressed the button. The Files tab still shows the truth, so the record can carry both. A stage row records who pressed it and when.</td>
+        </tr>
+        <tr>
+          <td><b>Delete ERP copy after verified write</b></td>
+          <td>Deletion happens only after: write succeeded → SHA-256 matched → path recorded. Any failure keeps the ERPNext copy. The <code>Gravure File</code> row survives as the permanent record (name, size, hash, path, version). <b>After that, the NAS is the only copy</b> — if the NAS loses it, there is no second source.</td>
+        </tr>
+        <tr>
+          <td><b>Intake + Gravure CS can upload</b></td>
+          <td>Both roles already have write on Gravure Job, so no permission change is needed for the upload itself. Deleting the ERP copy is done by the worker's API user, which is a separate permission I still have to verify.</td>
+        </tr>
+      </table>
+    </div>
+  </div>
+
+  <div class="kicker">Unchanged guardrails</div>
+  <div class="card">
+    <div class="body">
+      <table>
+        <tr><th style="width:200px">Situation</th><th>What happens</th></tr>
+        <tr><td>They type nothing</td>
+            <td>Path comes from <code>job_folder</code>; the sub-folder from a fixed table keyed on role. A lowercase “customer files” cannot happen.</td></tr>
+        <tr><td>Same file name again</td>
+            <td>Stored as <code>_v2</code>, <code>_v3</code>. The earlier file stays. Nothing on the NAS is replaced or deleted, ever.</td></tr>
+        <tr><td>SHA-256 mismatch</td>
+            <td>Row → <b>Failed</b> with the real hash. ERP copy kept. Not silently accepted.</td></tr>
+        <tr><td>NAS write fails</td>
+            <td>Row → <b>Failed</b> with the worker's error, a <b>FAILED</b> stage row, and the ERP copy kept.</td></tr>
+        <tr><td>Job has no folder</td>
+            <td>Upload refused before the bytes leave the browser.</td></tr>
+        <tr><td>Upload in <b>Prepress</b> (revision)</td>
+            <td>Allowed. Logs a stage row; does not move the job backwards.</td></tr>
+      </table>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>
