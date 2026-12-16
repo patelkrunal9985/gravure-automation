@@ -377,3 +377,50 @@ The new worker code is `worker/gravure_worker.py` (version 1.2). To deploy:
 If step 6 does nothing, the `.reg` file was not imported on that laptop, or
 Python is not on PATH. Import it and try again.
 
+---
+
+## 8. NAS pull — show files dropped in by hand (worker 1.3)
+
+Worker 1.3 adds a **read-only** NAS scan. Files put straight into a job's
+`Customer Files` / `Kreativ Files` folder appear in the Files table with
+`state = Manual`. The worker never writes, renames or deletes anything on the
+NAS — the only write is a row in the job's Files table.
+
+`Artpro Approved` is deliberately skipped for now (its role was removed from
+the Files table; deferred with the Artpro/AE work).
+
+### 8.1 Deploy
+
+1. Overwrite `/share/Container/gravure-worker/gravure_worker.py` with the new
+   version.
+2. Restart the `gravure-agent` container.
+3. Logs should show:
+   ```
+   worker 1.3 started ... LIVE
+   ```
+4. When a scan finds new files:
+   ```
+   OK    KG...: +1 Manual file(s) from NAS
+             Customer Files/<name> (<bytes> bytes)
+   ```
+
+### 8.2 Settings (Gravure Settings → NAS)
+
+- **Pull files from NAS** = on
+- **NAS scan interval (seconds)** = 60 (minimum 15)
+
+### 8.3 Controls
+
+- The worker scans on the interval automatically.
+- **⟳ Refresh Now** on the job sets a hidden `scan_requested` flag; the worker
+  scans that job on its next poll, writes any Manual rows, and clears the flag.
+  The existing 10-second auto-refresh then reloads the form.
+
+### 8.4 Notes
+
+- Dedupe is by `full_path` and `sha256`, so re-scans never duplicate a row.
+- A file whose name matches an in-flight upload (`Pending`/`Failed`) is skipped.
+- Manual rows record `uploaded_by = UNKNOWN` and the file's **modified time**
+  (not an upload time) — the truth is not invented.
+
+

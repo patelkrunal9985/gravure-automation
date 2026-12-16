@@ -29,7 +29,20 @@ function addAutoRefreshButtons(frm) {
     }, "Auto Refresh");
     
     frm.add_custom_button("⟳ Refresh Now", function() {
-        frm.reload_doc();
+        // Ask the worker to re-scan the NAS (read-only) for files dropped in
+        // by hand, then reload once the request is stored. The worker clears
+        // scan_requested after it has written any new Manual rows.
+        const done = function () { frm.reload_doc(); };
+        frappe.call({
+            method: "frappe.client.set_value",
+            args: {
+                doctype: "Gravure Job",
+                name: frm.doc.name,
+                fieldname: { scan_requested: 1 }
+            },
+            callback: done,
+            error: done
+        });
     }, "Auto Refresh");
 }
 

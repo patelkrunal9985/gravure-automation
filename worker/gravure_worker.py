@@ -69,8 +69,8 @@ from folder_rule import (
     safe_root,
 )
 
-WORKER_VERSION = "1.2"
-USER_AGENT = "GravureWorker/1.2 (+https://kreativgravures.com)"
+WORKER_VERSION = "1.3"
+USER_AGENT = "GravureWorker/1.3 (+https://kreativgravures.com)"
 
 PENDING_STATES = ("Draft", "Folders Requested")
 FOLDER_ACTION = "Create Folders"
@@ -91,6 +91,21 @@ ROLE_SUBFOLDER = {
     "Artpro Approved": "Artpro Approved",
     "XML": "XML",
 }
+
+# Read-only NAS discovery. Files dropped straight onto the NAS are mirrored into
+# the Files table as state='Manual'. Only folders that map to a role which
+# exists in the live Select options are scanned; 'Artpro Approved' is skipped
+# until its role is re-added (deferred with the Artpro/AE work).
+DISCOVERY_FOLDER_ROLE = {
+    "Customer Files": "Customer",
+    "Kreativ Files": "Kreativ",
+    "XML": "XML",
+}
+DISCOVERY_DEFERRED_FOLDERS = ("Artpro Approved",)
+MANUAL_STATE = "Manual"
+DEFAULT_SCAN_INTERVAL = 60
+MANUAL_NOTE = ("Found on NAS (not uploaded through ERP). Time shown is the "
+               "file's modified time; uploader unknown.")
 
 _running = True
 
@@ -318,6 +333,96 @@ def find_existing_by_sha256(dest_dir: Path, sha256: str) -> Path | None:
     return None
 
 
+def _norm_path(path) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def scan_folder_for_manual_files(folder: Path, existing_files: list, root: Path) -> list:
+    """READ-ONLY. Return Manual row dicts for files on the NAS that are not yet
+    in the Files table.
+
+    This never writes, renames or deletes anything on disk. The only file read
+    is the SHA-256 hash, and only for files that are not already known.
+    """
+    folder = assert_inside(Path(folder), root)
+    known_paths = set()
+    known_sha = set()
+    pending_names = set()
+    for row in existing_files or []:
+        fp = str(row.get("full_path") or "").strip()
+        if fp:
+            known_paths.add(_norm_path(fp))
+        sha = str(row.get("sha256") or "").strip().lower()
+        if sha:
+            known_sha.add(sha)
+        if row.get("state") in ("Pending", "Failed"):
+            nm = str(row.get("filename") or "").strip()
+            if nm:
+                pending_names.add(nm)
+
+    rows = []
+    for sub_name, role in DISCOVERY_FOLDER_ROLE.items():
+        sub = folder / sub_name
+        try:
+            if not sub.is_dir():
+                continue
+        except OSError:
+            continue
+        sub = assert_inside(sub, root)
+        try:
+            entries = sorted(sub.iterdir(), key=lambda p: p.name.lower())
+        except OSError as exc:
+            log(f"  WARN  cannot list {sub}: {exc}")
+            continue
+        for entry in entries:
+            try:
+                if not entry.is_file():
+                    continue
+            except OSError:
+                continue
+            if _norm_path(entry) in known_paths:
+                continue
+            if entry.name in pending_names:
+                # an upload for this name is still in flight; do not double count
+                continue
+            try:
+                st = entry.stat()
+                sha = sha256_file(entry)
+            except OSError as exc:
+                log(f"  WARN  cannot read {entry}: {exc}")
+                continue
+            if sha.lower() in known_sha:
+                continue
+            rows.append({
+                "filename": entry.name,
+                "role": role,
+                "state": MANUAL_STATE,
+                "size": str(st.st_size),
+                "sha256": sha,
+                "full_path": str(entry),
+                "version": 1,
+                "subfolder": sub_name,
+                "uploaded_by": "UNKNOWN",
+                "uploaded_on": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                "erp_file": "",
+                "attempts": 0,
+                "error": "",
+                "note": MANUAL_NOTE,
+            })
+            known_paths.add(_norm_path(entry))
+            known_sha.add(sha.lower())
+    return rows
+
+
+
 def stage_row(stage: str, state: str, text: str, started: str, finished: str | None = None):
     return {
         "doctype": "Gravure Stage",
@@ -353,6 +458,10 @@ class Worker:
         env_poll = (os.getenv("POLL_SECONDS") or "").strip()
         self.env_poll = int(env_poll) if env_poll.isdigit() else None
         self.poll_seconds = self.env_poll or 30
+
+        self.scan_enabled = True
+        self.scan_interval = DEFAULT_SCAN_INTERVAL
+        self.last_scan = 0.0
 
     # -- settings -------------------------------------------------------------
 
@@ -397,6 +506,17 @@ class Worker:
                 self.poll_seconds = max(5, int(self.settings.get("worker_poll_seconds") or 30))
             except (TypeError, ValueError):
                 self.poll_seconds = 30
+
+        try:
+            flag = self.settings.get("scan_nas_enabled")
+            self.scan_enabled = True if flag is None else bool(int(flag or 0))
+        except (TypeError, ValueError):
+            self.scan_enabled = True
+        try:
+            self.scan_interval = max(15, int(self.settings.get("scan_interval_seconds")
+                                              or DEFAULT_SCAN_INTERVAL))
+        except (TypeError, ValueError):
+            self.scan_interval = DEFAULT_SCAN_INTERVAL
 
     def enabled(self) -> bool:
         if not self.settings:
@@ -741,6 +861,101 @@ class Worker:
                     log(f"        (could not record the failure in ERP: {inner})")
             return f"failed: {msg}"
 
+    # -- NAS discovery (read-only) -------------------------------------------
+
+    def discover_manual_files(self, only: str = "") -> int:
+        """Read-only NAS scan: append one Manual row per file found on the NAS
+        that is not already in the Files table. Returns the number of rows added.
+
+        Nothing on disk is written, renamed or deleted - the only side effect is
+        an update to the job's 'files' child table in ERP.
+        """
+        if self.root is None:
+            return 0
+        filters = [["Gravure Job", "job_folder", "is", "set"]]
+        target = (only or self.only or "").strip()
+        if target:
+            filters.append(["Gravure Job", "name", "=", target])
+        jobs = self.erp.get_list(
+            "Gravure Job",
+            ["name", "job_folder", "scan_requested"],
+            filters,
+            limit=100,
+        ) or []
+
+        added = 0
+        for job in jobs:
+            name = job.get("name")
+            folder = str(job.get("job_folder") or "").strip()
+            if not folder:
+                continue
+            try:
+                doc = self.erp.get_doc("Gravure Job", name)
+            except ErpError:
+                continue
+            files = list(doc.get("files") or [])
+            try:
+                new_rows = scan_folder_for_manual_files(Path(folder), files, self.root)
+            except (RuleError, OSError) as exc:
+                log(f"  WARN  discovery {name}: {exc}")
+                continue
+
+            try:
+                requested = bool(int(job.get("scan_requested") or 0)) or \
+                    bool(int(doc.get("scan_requested") or 0))
+            except (TypeError, ValueError):
+                requested = False
+
+            if self.dry_run:
+                for r in new_rows:
+                    log(f"  WOULD add Manual row {r['subfolder']}/{r['filename']} to {name}")
+                if requested:
+                    log(f"  WOULD clear scan_requested on {name}")
+                continue
+
+            if new_rows or requested:
+                payload = {}
+                if new_rows:
+                    payload["files"] = files + new_rows
+                if requested:
+                    payload["scan_requested"] = 0
+                try:
+                    self.erp.update("Gravure Job", name, payload)
+                except ErpError as exc:
+                    log(f"  WARN  discovery {name}: could not write rows: {exc}")
+                    continue
+            if new_rows:
+                added += len(new_rows)
+                log(f"  OK    {name}: +{len(new_rows)} Manual file(s) from NAS")
+                for r in new_rows:
+                    log(f"          {r['subfolder']}/{r['filename']} ({r['size']} bytes)")
+        return added
+
+    def _maybe_discover(self) -> None:
+        """Run discovery on the interval, or sooner if a job asked for it."""
+        if not self.scan_enabled or self.root is None:
+            return
+        now = time.time()
+        due = (now - self.last_scan) >= self.scan_interval
+        if not due:
+            try:
+                requested = self.erp.get_list(
+                    "Gravure Job",
+                    ["name"],
+                    [["Gravure Job", "scan_requested", "=", 1]],
+                    limit=20,
+                ) or []
+            except ErpError:
+                requested = []
+            if not requested:
+                return
+            for j in requested:
+                self.discover_manual_files(only=j.get("name"))
+            self.last_scan = now
+            return
+        self.discover_manual_files()
+        self.last_scan = now
+
     def run_once(self) -> int:
         self.refresh_settings()
 
@@ -757,9 +972,7 @@ class Worker:
         files = self.pending_files()
 
         if not jobs and not files:
-            self.heartbeat()
             log(f"idle · root={self.root}")
-            return 0
 
         if jobs:
             log(f"{len(jobs)} job(s) waiting for folders · root={self.root}")
@@ -773,6 +986,9 @@ class Worker:
                 log(f"- {row.get('parent')}  {row.get('filename')}  "
                     f"({row.get('state')}, attempt {row.get('attempts') or 0})")
                 self.process_file(row)
+
+        # Read-only: mirror files dropped straight onto the NAS into the Files table.
+        self._maybe_discover()
 
         self.heartbeat()
         return 0
