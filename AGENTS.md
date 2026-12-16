@@ -55,3 +55,13 @@ This overrides convenience everywhere: code, UI, reports, and chat answers.
   placeholder writer is dev-only and requires an explicit operator confirmation.
 - Never delete or "tidy" anything on the NAS. Overwrite only rewrites the files
   the agent generates for that one Sales Order, after the operator confirms.
+
+## New machine / fresh clone
+
+- `NEW_MACHINE_SETUP.md` is the only procedure for bringing this project up on
+  another machine (VM, server, second laptop). Follow it as written.
+- Start with `python scripts/bootstrap_check.py` — read-only; it must print
+  `READY`. Setup runs no `--apply`, starts no second worker, and does not install
+  `frappe_app/`.
+- The repo tracks no `opencode.json` and no `.opencode/` on purpose: model,
+  provider auth, skills and MCP servers are per-machine state, not project state.
