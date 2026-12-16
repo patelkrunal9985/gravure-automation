@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 
 DEFAULT_ROOT_NAME = "KGAUTOMATION"
-JOB_SUBDIRS = ("Artpro Approved", "Kreativ Files", "Customer Files")
+JOB_SUBDIRS = ("Artpro Approved", "Kreativ Files", "Customer Files", "JPG")
 
 # KG2627070283  ->  KG | 2627 | 07 | 0283
 SO_PATTERN = re.compile(

@@ -32,6 +32,9 @@ Hard rules enforced here:
   * writes only under a root whose leaf is the configured allowed name
     (``KGAUTOMATION`` by default) — folder_rule.safe_root()
   * never deletes, never renames, never touches anything outside that root
+  * an upload with the same name as an existing file REPLACES it in place
+    (atomic temp-file + os.replace); the replaced bytes are not kept, only the
+    audit trail (old sha256/size/mtime recorded in the row note + stage log)
   * never invents data: a missing customer name means the job is skipped and
     reported, not defaulted
   * writes the path back only after the directory exists on disk
@@ -42,6 +45,9 @@ Usage
     python gravure_worker.py --check    # config + ERP reachability, no writes
     python gravure_worker.py --dry-run  # show what it would do, write nothing
     python gravure_worker.py --only KG2627070283   # restrict to one job
+    python gravure_worker.py --repair-dirs           # one-shot: add missing
+                                                     # subfolders to existing
+                                                     # job folders (no deletes)
 
 Exit codes: 0 ok, 2 configuration/connectivity problem.
 """
@@ -58,10 +64,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime
 from pathlib import Path
 
 from folder_rule import (
+    JOB_SUBDIRS,
     RuleError,
     assert_inside,
     build_folder_path,
@@ -69,8 +77,8 @@ from folder_rule import (
     safe_root,
 )
 
-WORKER_VERSION = "1.3"
-USER_AGENT = "GravureWorker/1.3 (+https://kreativgravures.com)"
+WORKER_VERSION = "1.4"
+USER_AGENT = "GravureWorker/1.4 (+https://kreativgravures.com)"
 
 PENDING_STATES = ("Draft", "Folders Requested")
 FOLDER_ACTION = "Create Folders"
@@ -85,24 +93,30 @@ MAX_FILE_ATTEMPTS = 3
 # The only roles that have a fixed folder on the NAS. Anything not listed is
 # refused rather than defaulted - a made-up folder name would be invisible to
 # everyone looking in the real one.
+#
+# 'Artpro JPG' is the role name shown in ERP; its folder keeps the existing NAS
+# name 'Artpro Approved' (decided: map the role, do not rename the folder).
 ROLE_SUBFOLDER = {
     "Customer": "Customer Files",
     "Kreativ": "Kreativ Files",
-    "Artpro Approved": "Artpro Approved",
-    "XML": "XML",
+    "JPG": "JPG",
+    "Artpro JPG": "Artpro Approved",
 }
 
 # Read-only NAS discovery. Files dropped straight onto the NAS are mirrored into
-# the Files table as state='Manual'. Only folders that map to a role which
-# exists in the live Select options are scanned; 'Artpro Approved' is skipped
-# until its role is re-added (deferred with the Artpro/AE work).
+# the Files table as state='Manual'. Every fixed folder is scanned; the folder
+# name maps to the role stored on the row.
 DISCOVERY_FOLDER_ROLE = {
     "Customer Files": "Customer",
     "Kreativ Files": "Kreativ",
-    "XML": "XML",
+    "JPG": "JPG",
+    "Artpro Approved": "Artpro JPG",
 }
-DISCOVERY_DEFERRED_FOLDERS = ("Artpro Approved",)
 MANUAL_STATE = "Manual"
+SUPERSEDED_STATE = "Superseded"
+NOTE_MAX = 300
+# temp files written by write_over_file(); never reported as Manual rows
+TEMP_MARKER = ".part-"
 DEFAULT_SCAN_INTERVAL = 60
 MANUAL_NOTE = ("Found on NAS (not uploaded through ERP). Time shown is the "
                "file's modified time; uploader unknown.")
@@ -299,21 +313,50 @@ def safe_filename(raw: str) -> str:
     return name
 
 
-def unique_target(dest_dir: Path, name: str) -> tuple[Path, int]:
-    """Pick a free filename. Never overwrites: second copy becomes _v2, _v3...
+def write_over_file(dest_dir: Path, name: str, data: bytes, expected: str) -> dict:
+    """Atomically write (or replace in place) dest_dir/name, verified by SHA-256.
 
-    The NAS is the only copy of the artwork, so replacing a file in place could
-    destroy the only record of what the customer sent.
+    Same name = the existing file is REPLACED. The old bytes are not kept; the
+    caller records what was replaced (old sha256, size, modified time) in the
+    audit trail before this returns. The write goes to a temp file in the same
+    folder and is moved into place with os.replace(), so a crash or a full disk
+    never leaves a half-written artwork file under the real name.
+
+    Returns {"target", "sha256", "previous"} where previous is None or a dict
+    describing the file that was replaced.
     """
+    dest_dir.mkdir(parents=True, exist_ok=True)
     target = dest_dir / name
-    if not target.exists():
-        return target, 1
-    stem, ext = os.path.splitext(name)
-    for n in range(2, 1000):
-        candidate = dest_dir / f"{stem}_v{n}{ext}"
-        if not candidate.exists():
-            return candidate, n
-    raise RuleError(f"too many copies of {name} in {dest_dir} - not overwriting any")
+    previous = None
+    if target.exists():
+        st = target.stat()
+        previous = {
+            "sha256": sha256_file(target),
+            "size": st.st_size,
+            "modified": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+        }
+    tmp = dest_dir / f".{name}{TEMP_MARKER}{uuid.uuid4().hex[:8]}"
+    try:
+        with open(tmp, "xb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+    except Exception:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
+    got = sha256_file(target)
+    if got != expected:
+        raise RuleError(
+            f"hash mismatch after writing {target} (got {got[:16]}, "
+            f"expected {expected[:16]}). The file is on the NAS but is "
+            f"NOT verified - a human must check it."
+        )
+    return {"target": target, "sha256": got, "previous": previous}
 
 
 def find_existing_by_sha256(dest_dir: Path, sha256: str) -> Path | None:
@@ -387,6 +430,9 @@ def scan_folder_for_manual_files(folder: Path, existing_files: list, root: Path)
                 if not entry.is_file():
                     continue
             except OSError:
+                continue
+            if TEMP_MARKER in entry.name:
+                # leftover temp file from an interrupted write - never a real file
                 continue
             if _norm_path(entry) in known_paths:
                 continue
@@ -653,6 +699,85 @@ class Worker:
         except Exception as exc:
             log(f"        (could not record '{stage}' on {job_name}: {exc})")
 
+    def _ensure_files_received(self, job_name: str, trigger: str) -> bool:
+        """Advance Folders Created -> Files Received once, when the first file
+        is actually on the NAS (upload verified, or Manual row written).
+
+        Only fires from 'Folders Created' exactly: a job already further along
+        is never pulled back, and a job with no folders yet is never jumped
+        over a transition.
+        """
+        if self.dry_run:
+            return False
+        try:
+            doc = self.erp.get_doc("Gravure Job", job_name)
+        except ErpError as exc:
+            log(f"  WARN  {job_name}: could not read workflow state: {exc}")
+            return False
+        state = doc.get("workflow_state")
+        if state != "Folders Created":
+            if state == "Draft":
+                log(f"  NOTE  {job_name}: has no folders yet (state Draft) — "
+                    f"not advancing to Files Received")
+            return False
+        self._add_stage(job_name, "Files received", "DONE", trigger, _now())
+        try:
+            self.erp.apply_action("Gravure Job", job_name, "Receive Artwork")
+            log(f"  OK    {job_name}: workflow -> Files Received ({trigger})")
+            return True
+        except ErpError as exc:
+            log(f"  NOTE  {job_name}: file received but workflow not advanced "
+                f"({exc.message})")
+            return False
+
+    # -- one-shot repair ------------------------------------------------------
+
+    def repair_job_dirs(self) -> int:
+        """Create only the missing fixed subfolders inside existing job folders.
+
+        One-shot (`--repair-dirs`), never part of the poll loop. Creates
+        directories only; never writes, renames or deletes a file.
+        """
+        if self.root is None:
+            log(f"  ERROR {self.root_error or 'no output root'}")
+            return 0
+        jobs = self.erp.get_list(
+            "Gravure Job",
+            ["name", "job_folder"],
+            [["Gravure Job", "job_folder", "is", "set"]],
+            limit=0,
+        ) or []
+        total = 0
+        for job in jobs:
+            name = job.get("name")
+            folder = str(job.get("job_folder") or "").strip()
+            if not folder:
+                continue
+            try:
+                job_dir = assert_inside(Path(folder), self.root)
+            except RuleError as exc:
+                log(f"  SKIP  {name}: {exc}")
+                continue
+            if not job_dir.is_dir():
+                log(f"  SKIP  {name}: {job_dir} does not exist on this host")
+                continue
+            if self.dry_run:
+                missing = [s for s in JOB_SUBDIRS if not (job_dir / s).is_dir()]
+                if missing:
+                    log(f"  WOULD create in {job_dir}: {', '.join(missing)}")
+                continue
+            try:
+                created = ensure_job_dirs(job_dir)
+            except OSError as exc:
+                log(f"  FAIL  {name}: cannot create subfolders: {exc}")
+                continue
+            if created:
+                total += len(created)
+                log(f"  OK    {name}: created {', '.join(created)}")
+            else:
+                log(f"  OK    {name}: all subfolders present")
+        return total
+
     # -- artwork files --------------------------------------------------------
 
     def pending_files(self) -> list:
@@ -751,56 +876,59 @@ class Worker:
                 log(f"  WOULD copy {name} into {dest_dir}")
                 return "dry-run"
 
-            dest_dir.mkdir(parents=True, exist_ok=True)
             data = self.erp.download(file_url)
             if not data:
                 raise RuleError("the uploaded file is empty (0 bytes)")
 
-            # Check if a file with the same SHA-256 already exists in the destination
-            # to avoid creating duplicate versions of identical content.
             expected = hashlib.sha256(data).hexdigest()
+
+            # Identical content already in the folder: do not rewrite anything.
             existing = find_existing_by_sha256(dest_dir, expected)
+            previous = None
             if existing:
                 log(f"  SKIP  {name}: identical content already exists as {existing.name}")
                 target = existing
                 got = expected
-                # Determine version from existing filename
-                version = 1
-                stem = existing.stem
-                if stem.endswith("_v2") or stem.endswith("_v3") or stem.endswith("_v4"):
-                    import re
-                    m = re.search(r"_v(\d+)$", stem)
-                    if m:
-                        version = int(m.group(1))
             else:
-                # No duplicate content - write new file with versioning
-                target = None
-                for _ in range(5):
-                    target, version = unique_target(dest_dir, name)
-                    try:
-                        with open(target, "xb") as fh:
-                            fh.write(data)
-                        break
-                    except FileExistsError:
-                        target = None
-                        continue
-                if target is None:
-                    raise RuleError(f"could not pick a free filename for {name}")
+                written = write_over_file(dest_dir, name, data, expected)
+                target = written["target"]
+                got = written["sha256"]
+                previous = written["previous"]
 
-                # Verify hash after write
-                digest = hashlib.sha256()
-                with open(target, "rb") as fh:
-                    for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-                        digest.update(chunk)
-                got = digest.hexdigest()
-                if got != expected:
-                    raise RuleError(
-                    f"hash mismatch after writing {target} (got {got[:16]}, "
-                    f"expected {expected[:16]}). The file is on the NAS but is "
-                    f"NOT verified - a human must check it."
-                )
+            log(f"  OK    {name}: {target} ({len(data)} bytes, sha {got[:12]})"
+                + (f"  [replaced {previous['sha256'][:12]}]" if previous else ""))
 
-            log(f"  OK    {name}: {target} ({len(data)} bytes, sha {got[:12]})")
+            # ---- audit trail: version, superseded rows, note ---------------
+            try:
+                job_doc = self.erp.get_doc("Gravure Job", job_name)
+            except ErpError:
+                job_doc = {}
+            files = list(job_doc.get("files") or [])
+            same_path = [
+                f for f in files
+                if f.get("name") != row_name
+                and str(f.get("full_path") or "").strip()
+                and _norm_path(f.get("full_path")) == _norm_path(target)
+            ]
+            active = [f for f in same_path if f.get("state") != SUPERSEDED_STATE]
+            versions = []
+            for f in same_path:
+                try:
+                    versions.append(int(f.get("version") or 1))
+                except (TypeError, ValueError):
+                    versions.append(1)
+            # version = the write generation of this path's current content
+            if previous is not None or not existing:
+                version = (max(versions) + 1) if versions else 1
+            else:
+                version = max(versions) if versions else 1
+
+            note = ""
+            if previous is not None:
+                note = (f"Replaced existing file: sha256 {previous['sha256'][:16]}..., "
+                        f"{previous['size']} bytes, modified {previous['modified']}")
+            elif existing is not None:
+                note = f"Identical content already on NAS as {existing.name}; not rewritten."
 
             self.erp.update("Gravure File", row_name, {
                 "state": "Received",
@@ -812,7 +940,23 @@ class Worker:
                 "version": version,
                 "attempts": attempts,
                 "error": "",
+                "note": note[:NOTE_MAX],
             })
+
+            # Older row(s) for the same path are kept, marked Superseded.
+            if previous is not None:
+                for old in active:
+                    old_sha = str(old.get("sha256") or "").strip()
+                    old_note = ("Superseded by a later upload of the same name; "
+                                "replaced in place on the NAS. Was sha256 "
+                                + (f"{old_sha[:16]}..." if old_sha else "UNKNOWN"))
+                    try:
+                        self.erp.update("Gravure File", old.get("name"), {
+                            "state": SUPERSEDED_STATE,
+                            "note": old_note[:NOTE_MAX],
+                        })
+                    except ErpError as exc:
+                        log(f"  WARN  {old.get('name')}: could not mark Superseded: {exc}")
 
             # Delete the ERP copy only now that the NAS copy is proven.
             deleted_note = "ERP copy deleted after verification"
@@ -826,21 +970,26 @@ class Worker:
                 self.erp.update("Gravure File", row_name,
                                 {"error": deleted_note[:500]})
 
+            replaced_note = ""
+            if previous is not None:
+                replaced_note = (
+                    f"Replaced existing file in place: old sha256 {previous['sha256']}, "
+                    f"{previous['size']} bytes, modified {previous['modified']} "
+                    f"(old bytes are not kept).\n"
+                )
             self._add_stage(
                 job_name, "Receive artwork", "DONE",
                 f"Copied {target.name} into {ROLE_SUBFOLDER[role]}.\n"
-                f"sha256 {got}\n{deleted_note}",
+                f"sha256 {got}\n{replaced_note}{deleted_note}",
                 started,
             )
 
-            # Advance workflow if job is at "Folders Created"
-            try:
-                job_doc = self.erp.get_doc("Gravure Job", job_name)
-                if job_doc.get("workflow_state") == "Folders Created":
-                    self.erp.apply_action("Gravure Job", job_name, "Receive Artwork")
-                    log(f"  OK    {job_name}: workflow -> Files Received")
-            except ErpError as exc:
-                log(f"  NOTE  {job_name}: file received but workflow not advanced ({exc.message})")
+            # First file on a job that only has its folders -> Files Received.
+            self._ensure_files_received(
+                job_name,
+                f"First file received: {ROLE_SUBFOLDER[role]}/{target.name} "
+                f"(uploaded via ERP)",
+            )
 
             return "received"
 
@@ -929,6 +1078,14 @@ class Worker:
                 log(f"  OK    {name}: +{len(new_rows)} Manual file(s) from NAS")
                 for r in new_rows:
                     log(f"          {r['subfolder']}/{r['filename']} ({r['size']} bytes)")
+                # First file that reaches a job with folders only -> Files Received.
+                # Provenance is explicit: these files were found on the NAS, not uploaded.
+                first = new_rows[0]
+                self._ensure_files_received(
+                    name,
+                    f"First file received: {first['subfolder']}/{first['filename']} "
+                    f"(found on NAS, not uploaded through ERP)",
+                )
         return added
 
     def _maybe_discover(self) -> None:
@@ -1124,6 +1281,14 @@ def main() -> int:
         except ErpError as exc:
             print(f"Cannot list Gravure File: {exc}", file=sys.stderr)
             return 2
+        return 0
+
+    if "--repair-dirs" in sys.argv:
+        total = worker.repair_job_dirs()
+        if dry:
+            print("\ndry run - nothing created")
+        else:
+            print(f"\n{total} director{'y' if total == 1 else 'ies'} created")
         return 0
 
     if once or dry:

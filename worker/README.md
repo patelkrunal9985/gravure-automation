@@ -100,7 +100,7 @@ Expected, all at once:
 | Job folder path | `/share/KGAUTOMATION/2627/July/<CUSTOMER>/<SO>` |
 | Stages tab | one row: `Folder creation`, `AUTO`, `DONE` |
 | Workflow state | `Folders Created` — see the note below |
-| On the NAS | the folder exists with `XML`, `Artpro Approved`, `Kreativ Files`, `Customer Files` |
+| On the NAS | the folder exists with `Artpro Approved`, `Kreativ Files`, `Customer Files`, `JPG` |
 
 ### The workflow advances itself
 

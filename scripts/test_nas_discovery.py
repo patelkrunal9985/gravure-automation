@@ -37,15 +37,18 @@ def main():
         cust = job / "Customer Files"
         krea = job / "Kreativ Files"
         art = job / "Artpro Approved"
-        for d in (cust, krea, art):
+        jpg = job / "JPG"
+        for d in (cust, krea, art, jpg):
             d.mkdir(parents=True)
 
         (cust / "a.pdf").write_bytes(b"AAA")
         (cust / "copy.pdf").write_bytes(b"AAA")     # same content as a.pdf
         (cust / "new.jpg").write_bytes(b"BBB")
         (krea / "b.ai").write_bytes(b"CCC")
-        (art / "c.pdf").write_bytes(b"DDD")         # deferred folder
+        (art / "c.pdf").write_bytes(b"DDD")         # Artpro folder (role Artpro JPG)
+        (jpg / "d.tif").write_bytes(b"FFF")         # JPG folder
         (cust / "pending.pdf").write_bytes(b"EEE")  # in-flight upload
+        (cust / ".x.pdf.part-deadbeef").write_bytes(b"Z")  # leftover temp file
 
         existing = [
             {"filename": "a.pdf", "state": "Received",
@@ -56,15 +59,22 @@ def main():
         print("= 1. First scan")
         rows = gw.scan_folder_for_manual_files(job, existing, root)
         by_name = {r["filename"]: r for r in rows}
-        check("found exactly 2 new files", len(rows) == 2, f"got {sorted(by_name)}")
+        check("found exactly 4 new files", len(rows) == 4, f"got {sorted(by_name)}")
         check("new.jpg picked up", "new.jpg" in by_name)
         check("b.ai picked up", "b.ai" in by_name)
+        check("c.pdf picked up (Artpro folder)", "c.pdf" in by_name)
+        check("d.tif picked up (JPG folder)", "d.tif" in by_name)
         check("a.pdf (Received) skipped", "a.pdf" not in by_name)
         check("copy.pdf (same sha) skipped", "copy.pdf" not in by_name)
-        check("c.pdf (Artpro) skipped", "c.pdf" not in by_name)
         check("pending.pdf (in-flight) skipped", "pending.pdf" not in by_name)
+        check("temp .part- file skipped", ".x.pdf.part-deadbeef" not in by_name)
         check("new.jpg role=Customer", by_name.get("new.jpg", {}).get("role") == "Customer")
         check("b.ai role=Kreativ", by_name.get("b.ai", {}).get("role") == "Kreativ")
+        check("c.pdf role=Artpro JPG", by_name.get("c.pdf", {}).get("role") == "Artpro JPG")
+        check("c.pdf subfolder=Artpro Approved",
+              by_name.get("c.pdf", {}).get("subfolder") == "Artpro Approved")
+        check("d.tif role=JPG", by_name.get("d.tif", {}).get("role") == "JPG")
+        check("d.tif subfolder=JPG", by_name.get("d.tif", {}).get("subfolder") == "JPG")
         check("state=Manual", all(r["state"] == "Manual" for r in rows))
         check("uploaded_by=UNKNOWN", all(r["uploaded_by"] == "UNKNOWN" for r in rows))
         check("note mentions NAS", all("Found on NAS" in r["note"] for r in rows))
@@ -80,7 +90,20 @@ def main():
         print("\n= 3. Read-only: files untouched")
         check("a.pdf still there", (cust / "a.pdf").read_bytes() == b"AAA")
         check("c.pdf still there", (art / "c.pdf").read_bytes() == b"DDD")
-        check("file count unchanged", len(list(cust.iterdir())) == 4)
+        check("d.tif still there", (jpg / "d.tif").read_bytes() == b"FFF")
+        check("file count unchanged", len(list(cust.iterdir())) == 5)
+
+        print("\n= 3b. Role/folder map matches the 4 live folders")
+        check("roles", sorted(gw.ROLE_SUBFOLDER) == ["Artpro JPG", "Customer", "JPG", "Kreativ"],
+              str(sorted(gw.ROLE_SUBFOLDER)))
+        check("Artpro JPG -> Artpro Approved",
+              gw.ROLE_SUBFOLDER.get("Artpro JPG") == "Artpro Approved")
+        check("JPG -> JPG", gw.ROLE_SUBFOLDER.get("JPG") == "JPG")
+        check("XML gone from roles", "XML" not in gw.ROLE_SUBFOLDER)
+        check("discovery covers all 4 folders",
+              sorted(gw.DISCOVERY_FOLDER_ROLE) ==
+              ["Artpro Approved", "Customer Files", "JPG", "Kreativ Files"],
+              str(sorted(gw.DISCOVERY_FOLDER_ROLE)))
 
         print("\n= 4. Path escape is refused")
         try:
@@ -97,6 +120,7 @@ def main():
                 self.jobs = jobs
                 self.docs = docs
                 self.updates = []
+                self.actions = []
 
             def get_list(self, doctype, fields, filters, limit=0):
                 return self.jobs
@@ -107,6 +131,9 @@ def main():
             def update(self, doctype, name, payload):
                 self.updates.append((doctype, name, payload))
 
+            def apply_action(self, doctype, name, action):
+                self.actions.append((doctype, name, action))
+
         base_files = [
             {"filename": "a.pdf", "state": "Received",
              "full_path": str(cust / "a.pdf"), "sha256": sha(b"AAA")},
@@ -114,18 +141,40 @@ def main():
         ]
         fake = FakeErp(
             jobs=[{"name": "JOB", "job_folder": str(job), "scan_requested": 1}],
-            docs={"JOB": {"name": "JOB", "files": list(base_files), "scan_requested": 1}},
+            docs={"JOB": {"name": "JOB", "files": list(base_files), "scan_requested": 1,
+                          "workflow_state": "Folders Created", "stages": []}},
         )
         w = gw.Worker(fake, root)
         added = w.discover_manual_files()
-        check("discover returned 2 added", added == 2, f"got {added}")
-        check("exactly one ERP update", len(fake.updates) == 1, f"got {len(fake.updates)}")
-        if fake.updates:
-            dt, nm, payload = fake.updates[0]
+        check("discover returned 4 added", added == 4, f"got {added}")
+        files_updates = [u for u in fake.updates if "files" in u[2]]
+        check("one files update", len(files_updates) == 1, f"got {len(fake.updates)} updates")
+        if files_updates:
+            dt, nm, payload = files_updates[0]
             check("updated Gravure Job JOB", dt == "Gravure Job" and nm == "JOB")
             check("scan_requested cleared", payload.get("scan_requested") == 0)
-            check("files grew by 2", len(payload.get("files", [])) == len(base_files) + 2,
+            check("files grew by 4", len(payload.get("files", [])) == len(base_files) + 4,
                   f"got {len(payload.get('files', []))}")
+        check("workflow advanced on first Manual row",
+              fake.actions == [("Gravure Job", "JOB", "Receive Artwork")],
+              str(fake.actions))
+        stages_updates = [u for u in fake.updates if "stages" in u[2]]
+        check("stage row 'Files received' recorded", len(stages_updates) == 1)
+        if stages_updates:
+            st = stages_updates[0][2]["stages"][-1]
+            check("stage says found on NAS",
+                  "found on NAS" in st.get("log", "") and st.get("stage") == "Files received",
+                  str(st))
+
+        print("\n= 6. Job already past Folders Created is NOT moved back")
+        fake2 = FakeErp(
+            jobs=[{"name": "JOB", "job_folder": str(job), "scan_requested": 0}],
+            docs={"JOB": {"name": "JOB", "files": list(base_files), "scan_requested": 0,
+                          "workflow_state": "Prepress", "stages": []}},
+        )
+        w2 = gw.Worker(fake2, root)
+        w2.discover_manual_files()
+        check("no workflow action from Prepress", fake2.actions == [], str(fake2.actions))
 
     print(f"\n{'ALL PASSED' if not fail else str(fail) + ' FAILED'}")
     return 1 if fail else 0

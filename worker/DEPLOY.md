@@ -256,7 +256,7 @@ seconds, then reload it in ERPNext.
 | Gravure Job → **Job folder path** | `/share/KGAUTOMATION/2627/July/YASHRAJ GRAPHICS/KG2627070268` |
 | **Stages** tab | one row: `Folder creation` · `AUTO` · `DONE` |
 | Workflow state | `Draft` → **`Folders Created`** |
-| NAS → File Station | `KGAUTOMATION/2627/July/YASHRAJ GRAPHICS/KG2627070268/` containing `XML`, `Artpro Approved`, `Kreativ Files`, `Customer Files` |
+| NAS → File Station | `KGAUTOMATION/2627/July/YASHRAJ GRAPHICS/KG2627070268/` containing `Artpro Approved`, `Kreativ Files`, `Customer Files`, `JPG` |
 
 All four are filled by the worker. Nothing is clicked.
 
@@ -379,26 +379,44 @@ Python is not on PATH. Import it and try again.
 
 ---
 
-## 8. NAS pull — show files dropped in by hand (worker 1.3)
+## 8. NAS pull — show files dropped in by hand (worker 1.3 / 1.4)
 
-Worker 1.3 adds a **read-only** NAS scan. Files put straight into a job's
-`Customer Files` / `Kreativ Files` folder appear in the Files table with
-`state = Manual`. The worker never writes, renames or deletes anything on the
-NAS — the only write is a row in the job's Files table.
+Worker 1.3 added a **read-only** NAS scan. Files put straight into a job's
+folders appear in the Files table with `state = Manual`. The worker never
+writes, renames or deletes anything on the NAS during a scan — the only write
+is a row in the job's Files table.
 
-`Artpro Approved` is deliberately skipped for now (its role was removed from
-the Files table; deferred with the Artpro/AE work).
+Worker 1.4 extends it to every fixed folder and maps the Artpro role:
 
-### 8.1 Deploy
+| Folder on the NAS | Role stored on the row |
+|---|---|
+| `Customer Files` | `Customer` |
+| `Kreativ Files` | `Kreativ` |
+| `JPG` | `JPG` |
+| `Artpro Approved` | `Artpro JPG` |
 
-1. Overwrite `/share/Container/gravure-worker/gravure_worker.py` with the new
-   version.
+The folder keeps its existing name `Artpro Approved`; only the role shown in
+ERPNext is called `Artpro JPG`. `XML` is no longer a role or scanned folder.
+
+### 8.1 Deploy (worker 1.4)
+
+1. Overwrite `/share/Container/gravure-worker/gravure_worker.py` **and**
+   `/share/Container/gravure-worker/folder_rule.py` with the new version
+   (`JPG` was added to the folder list in `folder_rule.py`).
 2. Restart the `gravure-agent` container.
 3. Logs should show:
    ```
-   worker 1.3 started ... LIVE
+   worker 1.4 started ... LIVE
    ```
-4. When a scan finds new files:
+4. One time only — add the missing `JPG` folder to job folders that already
+   exist (dry run first):
+   ```
+   python -u /app/gravure_worker.py --repair-dirs --dry-run
+   python -u /app/gravure_worker.py --repair-dirs
+   ```
+   It creates **only** missing subfolders inside existing job folders under
+   `KGAUTOMATION` and logs each one. It never writes, renames or deletes a file.
+5. When a scan finds new files:
    ```
    OK    KG...: +1 Manual file(s) from NAS
              Customer Files/<name> (<bytes> bytes)
@@ -420,7 +438,26 @@ the Files table; deferred with the Artpro/AE work).
 
 - Dedupe is by `full_path` and `sha256`, so re-scans never duplicate a row.
 - A file whose name matches an in-flight upload (`Pending`/`Failed`) is skipped.
+- Leftover temp files (`*.part-*`) from an interrupted write are skipped.
 - Manual rows record `uploaded_by = UNKNOWN` and the file's **modified time**
   (not an upload time) — the truth is not invented.
+- **Files Received automatically:** the first file that reaches the NAS — a
+  verified upload or the first Manual row from a scan — moves a job from
+  `Folders Created` to `Files Received`. A job already further along is never
+  moved back.
+
+## 9. Uploads: same name = overwrite (worker 1.4)
+
+An upload whose file name already exists in the target folder **replaces it in
+place** (no `_v2` / `_v3` copies). The write goes to a temp file in the same
+folder and is moved into place with `os.replace()`, then re-hashed.
+
+- The replaced bytes are **not kept**. The audit trail records the old SHA-256,
+  size and modified time in the new row's **note** and in the stage log.
+- The older Gravure File row is kept, marked `state = Superseded`; on the Files
+  tab it sits behind **Show history**.
+- `version` on the row is the write generation for that path (1, 2, 3 …).
+- Identical content is not rewritten at all (the row notes which file matched).
+- The upload panel asks for confirmation before replacing an existing file.
 
 

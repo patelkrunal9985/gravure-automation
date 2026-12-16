@@ -90,7 +90,15 @@ worker 1.2 started · root=/share/KGAUTOMATION (Gravure Settings) · poll=15s ·
 | `Gravure Intake` | People who receive artwork from customers |
 | `Gravure CS` | Customer service who forward artwork |
 
-> The `files` grid is read-only on the form — rows are created only by the panel and the worker. No one types a file row by hand.
+> The raw `files` child table is hidden on the form — rows are created only by the panel and the worker. The Files tab shows four tables, one per NAS folder (`Customer Files`, `Kreativ Files`, `JPG`, `Artpro JPG` → folder `Artpro Approved`), plus an "Unfiled" block if a row has an unknown sub-folder.
+
+### 7b. Worker 1.4 checks (after deploying the new worker to the NAS)
+
+- Upload as **JPG** → row `Received`, file appears in `<job>/JPG/`, job moves to `Files Received`.
+- Upload the same name with different content → confirm prompt → same file replaced, no `_v2`, old row under **Show history** (`Superseded`).
+- Upload identical content → not rewritten, row note says "Identical content".
+- Drop a file by hand into `JPG/` → **⟳ Refresh Now** → Manual row in the JPG table; job moves to `Files Received` if it was at `Folders Created`.
+- Existing job folders get `JPG/` via `python -u /app/gravure_worker.py --repair-dirs` (run once, dry-run first).
 
 ### 8. Add DocPerm for `Gravure File` (required for worker API access)
 

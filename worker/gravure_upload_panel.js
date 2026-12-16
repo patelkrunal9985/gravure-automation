@@ -44,11 +44,14 @@ async function renderUploadPanel($panel, frm, settings, jobFolder) {
     const nasSmbRoot = (settings?.nas_smb_root || "").trim();
     const hasUnc = nasSmbRoot.length > 0;
 
-    // Known roles -> fixed subfolders (must match worker.ROLE_SUBFOLDER)
+    // Known roles -> fixed subfolders (must match worker.ROLE_SUBFOLDER).
+    // 'Artpro JPG' is the role name; its folder keeps the existing NAS name
+    // 'Artpro Approved' (role mapped to folder, folder not renamed).
     const ROLE_SUBFOLDER = {
         "Customer": "Customer Files",
         "Kreativ": "Kreativ Files",
-        "XML": "XML",
+        "JPG": "JPG",
+        "Artpro JPG": "Artpro Approved",
     };
 
     const roles = Object.keys(ROLE_SUBFOLDER);
@@ -183,8 +186,33 @@ async function renderUploadPanel($panel, frm, settings, jobFolder) {
 
     async function handleFiles(fileList) {
         const role = $panel.find(".role-select").val();
+        const subfolder = ROLE_SUBFOLDER[role];
         const $prog = $panel.find("#gravure-upload-progress").show().empty();
-        $prog.html(`<div class="text-muted" style="font-size:12.5px;">Uploading ${fileList.length} file(s) as <b>${role}</b>…</div>`);
+
+        // Same name in the same folder = the existing NAS file is replaced in
+        // place and the old bytes are NOT kept. Ask before that happens.
+        const existing = frm.doc.files || [];
+        const replacements = [];
+        for (const file of fileList) {
+            for (const f of existing) {
+                if ((f.subfolder || "") === subfolder &&
+                    (f.filename || "").toLowerCase() === file.name.toLowerCase() &&
+                    f.state !== "Superseded" && f.state !== "Failed") {
+                    replacements.push({ filename: file.name, folder: subfolder });
+                    break;
+                }
+            }
+        }
+        if (replacements.length) {
+            const ok = await confirmOverwrite(replacements);
+            if (!ok) {
+                $prog.html(`<div class="text-muted" style="font-size:12.5px;">
+                    Upload cancelled — nothing was replaced.</div>`);
+                return;
+            }
+        }
+
+        $prog.html(`<div class="text-muted" style="font-size:12.5px;">Uploading ${fileList.length} file(s) as <b>${frappe.utils.escape_html(role)}</b>…</div>`);
 
         try {
             await uploadFiles(fileList, role, frm, ROLE_SUBFOLDER);
@@ -206,6 +234,25 @@ async function renderUploadPanel($panel, frm, settings, jobFolder) {
         if (uri) {
             window.location.href = uri;
         }
+    });
+}
+
+// Ask before replacing existing files. Resolves true = go ahead.
+function confirmOverwrite(replacements) {
+    return new Promise((resolve) => {
+        const items = replacements.map(r =>
+            `<li><b>${frappe.utils.escape_html(r.filename)}</b> — ${frappe.utils.escape_html(r.folder)}</li>`
+        ).join("");
+        frappe.confirm(
+            `<div><b>${replacements.length} existing file(s) will be replaced:</b>
+               <ul style="margin:8px 0 0 18px;">${items}</ul></div>
+             <div style="margin-top:8px; color:#b91c1c;">
+               The file on the NAS is overwritten in place. The old copy is <b>not kept</b> —
+               only its SHA-256, size and modified time are recorded in the audit trail.
+             </div>`,
+            () => resolve(true),
+            () => resolve(false)
+        );
     });
 }
 

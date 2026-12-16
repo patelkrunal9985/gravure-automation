@@ -91,11 +91,11 @@ for raw in ("/share/KGAUTOMATION", "/share/KGAUTOMATION/Jobs", "/share",
     else:
         print(f"  OK    {raw!r} -> {'accepted' if a_ok else 'refused'} by both")
 
-print("\n= 4. Subfolder list (worker has new list: XML removed)")
+print("\n= 4. Subfolder list (worker has new list: XML removed, JPG added)")
 checked += 1
-expected_worker_subdirs = ("Artpro Approved", "Kreativ Files", "Customer Files")
+expected_worker_subdirs = ("Artpro Approved", "Kreativ Files", "Customer Files", "JPG")
 if tuple(worker.JOB_SUBDIRS) == expected_worker_subdirs:
-    print(f"  OK    worker={worker.JOB_SUBDIRS} (XML removed as intended)")
+    print(f"  OK    worker={worker.JOB_SUBDIRS} (XML removed, JPG added as intended)")
 else:
     fail += 1
     print(f"  DIFF  worker={worker.JOB_SUBDIRS} expected={expected_worker_subdirs}")

@@ -14,7 +14,7 @@ workflow, client script or record was modified.
 |---|---|---|
 | `Gravure Job` | DocType | 40 fields, `autoname = field:sales_order` (document name **is** the Sales Order name), `allow_rename = 0`, `track_changes = 1`, module `Gravures Custom` |
 | `Gravure Param` | child DocType | 5 fields — provenance: parameter → ERP field → source → rule id |
-| `Gravure File` | child DocType | 7 fields — filename, role, state, size, sha256, path, version |
+| `Gravure File` | child DocType | filename, role (`Customer / Kreativ / JPG / Artpro JPG / Navigator`), state (`Pending / Received / Converted / Generated / Manual / Superseded / Failed`), size, sha256, full path, version (write generation), sub-folder, uploaded by/on, erp_file, attempts, error, note |
 | `Gravure Stage` | child DocType | 9 fields — stage, AUTO/MANUAL, owner, tool, state, timings, log |
 | `Gravure Settings` | Single DocType | 13 fields — NAS root, AE hot folder/ticket, Navigator, poll, `rules_verified` |
 | `Gravure Prepress` | Workflow | 12 states, 16 transitions, `is_active = 1` |
@@ -361,6 +361,38 @@ Two things this deliberately does **not** change:
   not to block the worker: `scripts/probe_stages_readonly.py` writes and
   appends rows over REST with the flag on, then deletes the probe record.
   `read_only` is a form flag only — it does not restrict the API.
+
+---
+
+## 9. Files tab — one table per NAS folder (worker 1.4)
+
+Layout: `scripts/apply_files_tables_layout.py` (idempotent, dry run by default).
+Client Scripts: `worker/gravure_upload_panel.js` (upload box), deployed by
+`scripts/create_upload_client_script.py`; `worker/gravure_files_tables.js`
+(four tables), deployed by `scripts/deploy_files_tables_script.py`.
+
+- `Gravure File.role` options: `Customer`, `Kreativ`, `JPG`, `Artpro JPG`,
+  `Navigator` (`XML` removed — verified no live row used it).
+- `Gravure File.state` options: added `Superseded` (row kept, hidden behind
+  Show history when a later upload replaced the same file name).
+- Role → NAS folder (`worker.ROLE_SUBFOLDER`):
+  `Customer → Customer Files`, `Kreativ → Kreativ Files`, `JPG → JPG`,
+  `Artpro JPG → Artpro Approved` (role mapped to the existing folder; the
+  folder was NOT renamed).
+- Job subfolders (`JOB_SUBDIRS`, worker 1.4): `Artpro Approved`,
+  `Kreativ Files`, `Customer Files`, `JPG`.
+- The raw child table `files` stays the single data store and is hidden on the
+  form. Four HTML fields render `frm.doc.files` filtered by `subfolder`:
+  `files_customer`, `files_kreativ`, `files_jpg`, `files_artpro` — plus
+  `files_unfiled` (section `sb_f_unfiled`) which appears only if a row has an
+  unknown sub-folder. These tables are a monitor, not an editor.
+- `scan_requested` (hidden Check) remains the last field on the tab.
+- Uploads with an existing file name replace the file in place (no `_v2` /
+  `_v3`); `version` is the write generation of the path and the old SHA-256 is
+  recorded in the row note and stage log. The panel asks for confirmation first.
+- **Deploy order:** worker 1.4 goes to the NAS BEFORE the role options change
+  in ERPNext. A `JPG`/`Artpro JPG` row the worker does not recognise would land
+  as `Failed`.
 
 
 
