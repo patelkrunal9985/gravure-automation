@@ -1,0 +1,727 @@
+#!/usr/bin/env python3
+"""Offline tests for the Forge connection (ERP schema plan + worker loop).
+
+No ERP, no NAS, no processing station: an in-memory fake ERP, a temp job tree
+and a fake "station" that reads the staging inbox and writes the staging outbox.
+
+Run:  python scripts/test_forge_connection.py
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "worker"))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import gravure_forge as gf  # noqa: E402
+import build_forge_connection as schema  # noqa: E402
+from gravure_worker import ErpError  # noqa: E402
+
+GOOD = b"%PDF-1.4 original source artwork bytes\n"
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+class FakeErp:
+    """In-memory stand-in for gravure_worker.Erp (only what Forge uses)."""
+
+    def __init__(self, settings, jobs, passes):
+        self.settings = copy.deepcopy(settings)
+        self.jobs = copy.deepcopy(jobs)
+        self.passes = copy.deepcopy(passes)
+        self.calls = []
+        self.fail_next_job_update = False
+        self._row_seq = 0
+
+    # -- queries ---------------------------------------------------------------
+
+    def get_settings(self):
+        return copy.deepcopy(self.settings)
+
+    def _match(self, doc, filters):
+        for flt in filters or []:
+            if len(flt) == 4:
+                _, field, op, value = flt
+            else:
+                field, op, value = flt
+            got = doc.get(field)
+            if op == "=":
+                if got != value:
+                    return False
+            elif op == "!=":
+                if got == value:
+                    return False
+            elif op == "in":
+                if got not in value:
+                    return False
+            else:
+                raise AssertionError(f"fake ERP does not support filter op {op!r}")
+        return True
+
+    def get_list(self, doctype, fields, filters, limit=0, order_by=None):
+        self.calls.append(("get_list", doctype, filters))
+        rows = [doc for doc in self.passes.values() if self._match(doc, filters)]
+        if order_by:
+            key = order_by.split()[0]
+            reverse = "desc" in order_by.lower()
+            rows.sort(key=lambda d: str(d.get(key) or ""), reverse=reverse)
+        if limit:
+            rows = rows[:limit]
+        return [{f: copy.deepcopy(doc.get(f)) for f in fields} for doc in rows]
+
+    def get_doc(self, doctype, name):
+        self.calls.append(("get_doc", doctype, name))
+        if doctype == "Gravure Job":
+            if name not in self.jobs:
+                raise ErpError(404, f"Gravure Job {name} not found")
+            return copy.deepcopy(self.jobs[name])
+        if doctype == "Forge Pass":
+            if name not in self.passes:
+                raise ErpError(404, f"Forge Pass {name} not found")
+            return copy.deepcopy(self.passes[name])
+        raise AssertionError(f"unexpected doctype {doctype}")
+
+    # -- writes ----------------------------------------------------------------
+
+    def _apply_row_update(self, doc, values):
+        for k, v in values.items():
+            if k == "files" and isinstance(v, list):
+                rows = []
+                for row in v:
+                    r = copy.deepcopy(row)
+                    if not r.get("name"):
+                        self._row_seq += 1
+                        r["name"] = f"row{self._row_seq}"
+                    rows.append(r)
+                doc["files"] = rows
+            elif k == "stages" and isinstance(v, list):
+                rows = []
+                for row in v:
+                    r = copy.deepcopy(row)
+                    if not r.get("name"):
+                        self._row_seq += 1
+                        r["name"] = f"stg{self._row_seq}"
+                    rows.append(r)
+                doc["stages"] = rows
+            else:
+                doc[k] = copy.deepcopy(v)
+
+    def update(self, doctype, name, values):
+        self.calls.append(("update", doctype, name, sorted(values)))
+        if doctype == "Gravure Job":
+            if self.fail_next_job_update:
+                self.fail_next_job_update = False
+                raise ErpError(500, "simulated ERP failure")
+            if name not in self.jobs:
+                raise ErpError(404, f"Gravure Job {name} not found")
+            self._apply_row_update(self.jobs[name], values)
+            return copy.deepcopy(self.jobs[name])
+        if doctype == "Forge Pass":
+            if name not in self.passes:
+                raise ErpError(404, f"Forge Pass {name} not found")
+            self._apply_row_update(self.passes[name], values)
+            return copy.deepcopy(self.passes[name])
+        if doctype == "Gravure Settings":
+            self._apply_row_update(self.settings, values)
+            return copy.deepcopy(self.settings)
+        raise AssertionError(f"unexpected update doctype {doctype}")
+
+    def insert(self, doc):
+        raise AssertionError("Forge must not insert orphan child rows")
+
+
+class ForgeTestBase(unittest.TestCase):
+    PASS_NAME = "FP-2026-00001"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="forge_test_")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = self.tmp / "KGAUTOMATION"
+        self.job_dir = self.root / "2526" / "August" / "JPINX" / "NIMI STUMP BAT 3"
+        self.kreativ = self.job_dir / "Kreativ Files"
+        self.kreativ.mkdir(parents=True)
+        self.src = self.kreativ / "graphics.pdf"
+        self.src.write_bytes(GOOD)
+        self.staging = self.tmp / "forge-staging"
+        self.inbox = self.staging / "inbox"
+        self.outbox = self.staging / "outbox"
+        self.inbox.mkdir(parents=True)
+        self.outbox.mkdir(parents=True)
+
+        self.job_name = "KG2526080117"
+        self.source_row = "row_artwork"
+        self.action = {
+            "code": "prepare",
+            "label": "Prepare PDF",
+            "engine_workflow": "Forge Prepare",
+            "output_suffix": "_prepared",
+            "result_state": "Converted",
+            "active": 1,
+        }
+        self.settings = {
+            "nas_root": str(self.root),
+            "allowed_root_name": "KGAUTOMATION",
+            "forge_enabled": 1,
+            "forge_station": "Forge",
+            "forge_inbox": str(self.inbox),
+            "forge_outbox": str(self.outbox),
+            "forge_poll_seconds": 1,
+            "forge_timeout_minutes": 20,
+            "forge_stable_seconds": 10,
+            "forge_max_parallel": 1,
+            "forge_actions": [dict(self.action)],
+        }
+        self.jobs = {
+            self.job_name: {
+                "name": self.job_name,
+                "files": [{
+                    "name": self.source_row,
+                    "filename": "graphics.pdf",
+                    "role": "Kreativ",
+                    "state": "Received",
+                    "size": str(len(GOOD)),
+                    "sha256": sha(GOOD),
+                    "full_path": str(self.src),
+                    "version": 1,
+                    "subfolder": "Kreativ Files",
+                    "uploaded_by": "Administrator",
+                    "uploaded_on": "2026-12-17 09:00:00",
+                    "erp_file": "",
+                    "attempts": 1,
+                    "error": "",
+                    "note": "",
+                }],
+                "stages": [],
+            }
+        }
+        self.passes = {
+            self.PASS_NAME: self._pass(self.PASS_NAME),
+        }
+        self.erp = FakeErp(self.settings, self.jobs, self.passes)
+        self.proc = gf.ForgeProcessor(self.erp, worker_id="test-worker",
+                                      heartbeat_seconds=0)
+
+    def _pass(self, name, **kw):
+        row = {
+            "name": name,
+            "creation": "2026-12-17 10:00:00",
+            "job": self.job_name,
+            "source_file": self.source_row,
+            "source_filename": "graphics.pdf",
+            "source_path": str(self.src),
+            "source_sha256": sha(GOOD),
+            "source_size": str(len(GOOD)),
+            "action_code": "prepare",
+            "action_label": "",
+            "status": "Queued",
+            "requested_on": "2026-12-17 10:00:00",
+            "sent_on": "",
+            "finished_on": "",
+            "attempts": 0,
+            "worker_id": "",
+            "output_file": "",
+            "output_path": "",
+            "output_row": "",
+            "error": "",
+            "log": "",
+        }
+        for k in ("source_filename", "source_path", "source_sha256", "source_size"):
+            row[k] = kw.pop(k, row[k])
+        row.update(kw)
+        return row
+
+    def poll(self):
+        return self.proc.poll_once()
+
+    # -- fake station ----------------------------------------------------------
+
+    def inbox_file(self, pass_name=None):
+        pass_name = pass_name or self.PASS_NAME
+        entries = [p for p in (self.inbox / "prepare").iterdir()
+                   if p.is_file() and p.name.startswith(pass_name + "__")]
+        self.assertEqual(len(entries), 1, f"expected one staged file, got {entries}")
+        return entries[0]
+
+    def station_output(self, data: bytes, out_name="prepared.pdf",
+                       marker="done", error_text=""):
+        """Act like the processing station: consume inbox, write outbox."""
+        staged = self.inbox_file()
+        self.assertTrue(staged.name.startswith(self.PASS_NAME + "__"))
+        out_dir = self.outbox / "prepare"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if error_text:
+            (out_dir / f"{self.PASS_NAME}.error").write_text(error_text, encoding="utf-8")
+            return
+        (out_dir / f"{self.PASS_NAME}__{out_name}").write_bytes(data)
+        if marker == "done":
+            (out_dir / f"{self.PASS_NAME}.done").write_text("ok", encoding="utf-8")
+
+    def staged_entries(self):
+        found = []
+        for d in (self.inbox / "prepare", self.outbox / "prepare"):
+            if d.is_dir():
+                found.extend(p.name for p in d.iterdir())
+        return sorted(found)
+
+
+class TestForgeHappyPath(ForgeTestBase):
+    def test_submit_then_done_end_to_end(self):
+        result = self.poll()
+        self.assertEqual(result["submitted"], 1)
+        staged = self.inbox_file()
+        self.assertEqual(staged.name, self.PASS_NAME + "__graphics.pdf")
+        self.assertEqual(staged.read_bytes(), GOOD)
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Sent")
+        self.assertEqual(row["attempts"], 1)
+        self.assertEqual(row["worker_id"], "test-worker")
+        self.assertEqual(row["source_sha256"], sha(GOOD))
+        self.assertTrue(row["sent_on"])
+
+        out = b"%PDF-1.4 forged output\n"
+        self.station_output(out)
+        result = self.poll()
+        self.assertEqual(result["finished"], 1)
+
+        row = self.erp.passes[self.PASS_NAME]
+        dest = self.kreativ / "graphics_prepared.pdf"
+        self.assertEqual(row["status"], "Done")
+        self.assertEqual(row["output_file"], "graphics_prepared.pdf")
+        self.assertEqual(row["output_path"], str(dest))
+        self.assertTrue(row["output_row"])
+        self.assertTrue(row["finished_on"])
+        self.assertEqual(row["action_label"], "Prepare PDF")
+        self.assertEqual(row["source_path"], str(self.src))
+        # Output verified on disk.
+        self.assertEqual(dest.read_bytes(), out)
+        # Source untouched.
+        self.assertEqual(self.src.read_bytes(), GOOD)
+        # New row in the job's Files table, not an orphan.
+        files = self.erp.jobs[self.job_name]["files"]
+        self.assertEqual(len(files), 2)
+        new_row = next(f for f in files if f.get("name") == row["output_row"])
+        self.assertEqual(new_row["filename"], "graphics_prepared.pdf")
+        self.assertEqual(new_row["state"], "Converted")
+        self.assertEqual(new_row["role"], "Kreativ")
+        self.assertEqual(new_row["subfolder"], "Kreativ Files")
+        self.assertEqual(new_row["sha256"], sha(out))
+        self.assertEqual(new_row["size"], str(len(out)))
+        self.assertEqual(new_row["full_path"], str(dest))
+        self.assertEqual(new_row["uploaded_by"], "Forge")
+        self.assertIn("Forged from graphics.pdf · Prepare PDF", new_row["note"])
+        self.assertNotIn("Esko", new_row["note"])
+        # Stage audit row recorded.
+        stages = self.erp.jobs[self.job_name]["stages"]
+        self.assertEqual(len(stages), 1)
+        self.assertEqual(stages[0]["stage"], "Forge · Prepare PDF")
+        self.assertEqual(stages[0]["state"], "DONE")
+        self.assertEqual(stages[0]["tool"], "gravure_forge")
+        self.assertIn(f"Forge pass {self.PASS_NAME}", stages[0]["log"])
+        self.assertIn("graphics_prepared.pdf", stages[0]["log"])
+        # Staging cleaned: inbox copy, outbox output and markers are gone.
+        self.assertEqual(self.staged_entries(), [])
+
+    def test_existing_identical_output_is_accepted_without_duplicate_row(self):
+        dest = self.kreativ / "graphics_prepared.pdf"
+        out = b"%PDF-1.4 same output\n"
+        dest.write_bytes(out)
+        self.poll()
+        self.station_output(out)
+        self.poll()
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Done")
+        self.assertEqual(dest.read_bytes(), out)
+        files = self.erp.jobs[self.job_name]["files"]
+        self.assertEqual(len(files), 2)
+        self.assertIn("[already on NAS with same content]", row["log"])
+
+    def test_done_marker_without_output_fails_cleanly(self):
+        self.poll()
+        out_dir = self.outbox / "prepare"
+        (out_dir / f"{self.PASS_NAME}.done").write_text("ok", encoding="utf-8")
+        self.poll()
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Failed")
+        self.assertIn("no output", row["error"])
+        self.assertFalse((self.kreativ / "graphics_prepared.pdf").exists())
+        self.assertEqual(self.src.read_bytes(), GOOD)
+        stages = self.erp.jobs[self.job_name]["stages"]
+        self.assertEqual(stages[-1]["state"], "FAILED")
+        self.assertEqual(self.staged_entries(), [])
+
+    def test_output_without_done_marker_is_accepted_once_stable(self):
+        self.erp.settings["forge_stable_seconds"] = 0
+        self.poll()
+        self.station_output(b"%PDF-1.4 no marker\n", marker=None)
+        self.poll()
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Done")
+        self.assertEqual((self.kreativ / "graphics_prepared.pdf").read_bytes(),
+                         b"%PDF-1.4 no marker\n")
+        self.assertEqual(self.staged_entries(), [])
+
+    def test_output_not_settled_yet_waits_as_working(self):
+        self.erp.settings["forge_stable_seconds"] = 3600
+        self.poll()
+        self.station_output(b"%PDF-1.4 not settled\n", marker=None)
+        result = self.poll()
+        self.assertEqual(result["active"], 1)
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Working")
+        self.assertFalse((self.kreativ / "graphics_prepared.pdf").exists())
+        # Staging is left alone while the pass is still in flight.
+        self.assertIn(self.PASS_NAME + "__prepared.pdf", self.staged_entries())
+
+    def test_retry_after_partial_erp_failure_does_not_duplicate(self):
+        self.poll()
+        out = b"%PDF-1.4 forged once\n"
+        self.station_output(out)
+        self.erp.fail_next_job_update = True
+        with self.assertRaises(ErpError):
+            self.poll()
+        # File was placed and pass is still in flight; nothing cleaned.
+        dest = self.kreativ / "graphics_prepared.pdf"
+        self.assertEqual(dest.read_bytes(), out)
+        self.assertEqual(self.erp.passes[self.PASS_NAME]["status"], "Sent")
+
+        result = self.poll()
+        self.assertEqual(result["finished"], 1)
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Done")
+        files = [f for f in self.erp.jobs[self.job_name]["files"]
+                 if f.get("full_path") == str(dest)]
+        self.assertEqual(len(files), 1)
+        self.assertEqual(len(self.erp.jobs[self.job_name]["stages"]), 1)
+        self.assertEqual(self.staged_entries(), [])
+
+    def test_long_source_filename_keeps_pass_prefix_in_staging(self):
+        long_name = "a" * 104 + ".pdf"
+        long_src = self.kreativ / long_name
+        long_src.write_bytes(GOOD)
+        self.erp.jobs[self.job_name]["files"][0].update({
+            "filename": long_name, "full_path": str(long_src),
+        })
+        p = self.erp.passes[self.PASS_NAME]
+        p.update({
+            "source_filename": long_name, "source_path": str(long_src),
+            "source_file": self.source_row,
+        })
+        self.poll()
+        staged = self.inbox_file()
+        self.assertTrue(staged.name.startswith(self.PASS_NAME + "__"))
+        self.assertLessEqual(len(staged.name), 120)
+        self.assertTrue(staged.name.endswith(".pdf"))
+        self.assertEqual(self.erp.passes[self.PASS_NAME]["status"], "Sent")
+
+
+class TestForgeFailures(ForgeTestBase):
+    def test_station_error_marker_fails_pass(self):
+        self.poll()
+        self.station_output(b"", error_text="input file format is not supported")
+        self.poll()
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Failed")
+        self.assertIn("processing station reported an error", row["error"])
+        self.assertIn("input file format is not supported", row["error"])
+        self.assertFalse((self.kreativ / "graphics_prepared.pdf").exists())
+        self.assertEqual(self.src.read_bytes(), GOOD)
+        stages = self.erp.jobs[self.job_name]["stages"]
+        self.assertEqual(stages[-1]["state"], "FAILED")
+        self.assertIn("input file format is not supported", stages[-1]["log"])
+        self.assertEqual(self.staged_entries(), [])
+
+    def test_existing_different_output_is_never_overwritten(self):
+        dest = self.kreativ / "graphics_prepared.pdf"
+        dest.write_bytes(b"keep me\n")
+        self.poll()
+        self.station_output(b"%PDF-1.4 new result\n")
+        self.poll()
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Failed")
+        self.assertIn("already exists with different content", row["error"])
+        self.assertIn("not overwriting", row["error"])
+        self.assertEqual(dest.read_bytes(), b"keep me\n")
+        self.assertEqual(self.src.read_bytes(), GOOD)
+        files = self.erp.jobs[self.job_name]["files"]
+        self.assertEqual(len(files), 1)  # no row was added for the rejected result
+        self.assertEqual(self.erp.jobs[self.job_name]["stages"][-1]["state"], "FAILED")
+        self.assertEqual(self.staged_entries(), [])
+
+    def test_timeout_marks_pass_timed_out(self):
+        self.poll()
+        old = (datetime.now() - timedelta(minutes=90)).strftime("%Y-%m-%d %H:%M:%S")
+        self.erp.passes[self.PASS_NAME]["sent_on"] = old
+        self.poll()
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Timed out")
+        self.assertIn("within 20 minute(s)", row["error"])
+        self.assertEqual(self.erp.jobs[self.job_name]["stages"][-1]["state"], "FAILED")
+        self.assertEqual(self.staged_entries(), [])
+
+    def test_source_sha_mismatch_fails_before_staging(self):
+        self.src.write_bytes(b"changed after the pass was queued\n")
+        self.poll()
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Failed")
+        self.assertIn("does not match the SHA-256", row["error"])
+        inbox_dir = self.inbox / "prepare"
+        staged = [p.name for p in inbox_dir.iterdir()
+                  if p.name.startswith(self.PASS_NAME)] if inbox_dir.is_dir() else []
+        self.assertEqual(staged, [])
+        self.assertEqual(self.erp.jobs[self.job_name]["stages"][-1]["state"], "FAILED")
+
+    def test_row_path_changed_fails(self):
+        self.erp.passes[self.PASS_NAME]["source_path"] = str(self.kreativ / "other.pdf")
+        self.poll()
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Failed")
+        self.assertIn("path changed", row["error"])
+        self.assertEqual(self.staged_entries(), [])
+
+    def test_missing_action_fails(self):
+        self.erp.passes[self.PASS_NAME]["action_code"] = "unknown"
+        self.poll()
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Failed")
+        self.assertIn("not configured", row["error"])
+
+    def test_inactive_action_fails(self):
+        self.erp.settings["forge_actions"][0]["active"] = 0
+        self.poll()
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Failed")
+        self.assertIn("inactive", row["error"])
+
+    def test_output_name_equal_to_source_is_rejected(self):
+        self.erp.settings["forge_actions"][0]["output_suffix"] = ""
+        self.poll()
+        self.station_output(b"%PDF-1.4 same name\n")
+        self.poll()
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Failed")
+        self.assertIn("would overwrite the source file", row["error"])
+        self.assertEqual(self.src.read_bytes(), GOOD)
+        self.assertEqual(self.staged_entries(), [])
+
+    def test_duplicate_active_pass_is_failed_not_run_twice(self):
+        self.erp.settings["forge_max_parallel"] = 2
+        second = self._pass("FP-2026-00002", creation="2026-12-17 10:00:01")
+        self.erp.passes["FP-2026-00002"] = second
+        self.poll()
+        first_row = self.erp.passes[self.PASS_NAME]
+        second_row = self.erp.passes["FP-2026-00002"]
+        self.assertEqual(first_row["status"], "Sent")
+        self.assertEqual(second_row["status"], "Failed")
+        self.assertIn("another Forge pass", second_row["error"])
+        self.assertIn(self.PASS_NAME, second_row["error"])
+        staged = [p.name for p in (self.inbox / "prepare").iterdir() if p.is_file()]
+        self.assertEqual(staged, [self.PASS_NAME + "__graphics.pdf"])
+
+    def test_disabled_forge_does_nothing(self):
+        self.erp.settings["forge_enabled"] = 0
+        result = self.poll()
+        self.assertFalse(result["enabled"])
+        self.assertEqual(self.erp.passes[self.PASS_NAME]["status"], "Queued")
+        self.assertFalse((self.inbox / "prepare").exists())
+        self.assertEqual(self.src.read_bytes(), GOOD)
+
+
+class TestForgeConfig(ForgeTestBase):
+    def test_staging_inside_root_is_refused(self):
+        settings = dict(self.settings, forge_inbox=str(self.root / "inbox"))
+        with self.assertRaises(gf.ForgeConfigError):
+            gf.ForgeConfig.load(settings)
+
+    def test_root_and_missing_staging_refused(self):
+        with self.assertRaises(gf.ForgeConfigError):
+            gf.ForgeConfig.load(dict(self.settings, forge_outbox=str(self.tmp / "nope")))
+        with self.assertRaises(gf.ForgeConfigError):
+            gf.ForgeConfig.load(dict(self.settings, forge_inbox=str(self.tmp)))
+
+    def test_unsafe_nas_root_refused(self):
+        other = self.tmp / "NotTheRoot"
+        settings = dict(self.settings, nas_root=str(other))
+        with self.assertRaises(gf.ForgeConfigError):
+            gf.ForgeConfig.load(settings)
+
+    def test_invalid_action_rows_refused(self):
+        for bad in (
+            {"code": "Prepare PDF!", "label": "x", "output_suffix": "_p", "active": 1},
+            {"code": "prepare", "label": "x", "output_suffix": "a/b", "active": 1},
+            {"code": "prepare", "label": "x", "output_suffix": "_p",
+             "result_state": "Failed", "active": 1},
+        ):
+            settings = dict(self.settings, forge_actions=[bad])
+            with self.assertRaises(gf.ForgeConfigError):
+                gf.ForgeConfig.load(settings)
+        dup = [dict(self.action), dict(self.action)]
+        with self.assertRaises(gf.ForgeConfigError):
+            gf.ForgeConfig.load(dict(self.settings, forge_actions=dup))
+
+    def test_actions_parsed_with_defaults(self):
+        cfg = gf.ForgeConfig.load(dict(self.settings, forge_actions=[
+            {"code": "Check", "label": "Check file", "active": 1},
+        ]))
+        self.assertTrue(cfg.enabled)
+        self.assertEqual(list(cfg.actions), ["check"])
+        a = cfg.actions["check"]
+        self.assertEqual(a.result_state, "Converted")
+        self.assertTrue(a.active)
+        self.assertEqual(cfg.poll_seconds, 1)
+        self.assertEqual(cfg.max_parallel, 1)
+
+
+class TestForgeSchemaPlan(unittest.TestCase):
+    def _existing(self):
+        return [
+            {"fieldname": "sb_nas", "fieldtype": "Section Break", "label": "NAS", "idx": 1},
+            {"fieldname": "nas_root", "fieldtype": "Data", "label": "NAS root", "idx": 2},
+            {"fieldname": "sb_erp", "fieldtype": "Section Break", "label": "ERP", "idx": 3},
+            {"fieldname": "erp_url", "fieldtype": "Data", "label": "ERP URL", "idx": 4},
+            {"fieldname": "sb_worker", "fieldtype": "Section Break", "label": "Worker", "idx": 5},
+            {"fieldname": "worker_enabled", "fieldtype": "Check", "label": "Worker enabled", "idx": 6},
+            {"fieldname": "sb_ae", "fieldtype": "Section Break",
+             "label": "Esko Automation Engine", "idx": 7},
+            {"fieldname": "ae_enabled", "fieldtype": "Check", "label": "AE enabled", "idx": 8},
+            {"fieldname": "ae_host", "fieldtype": "Data", "label": "AE host", "idx": 9},
+            {"fieldname": "col_break_sb_ae", "fieldtype": "Column Break", "label": "", "idx": 10},
+            {"fieldname": "ae_ticket", "fieldtype": "Data", "label": "AE ticket name", "idx": 11},
+            {"fieldname": "sb_nav", "fieldtype": "Section Break", "label": "Navigator", "idx": 12},
+            {"fieldname": "navigator_enabled", "fieldtype": "Check",
+             "label": "Navigator enabled", "idx": 13},
+            {"fieldname": "sb_rules", "fieldtype": "Section Break", "label": "Shop rules", "idx": 14},
+            {"fieldname": "rules_verified", "fieldtype": "Check",
+             "label": "Shop rules verified by the plant", "idx": 15},
+        ]
+
+    def test_blank_ae_placeholders_are_replaced_by_forge_block(self):
+        values = {"ae_enabled": 0, "ae_host": None, "ae_ticket": ""}
+        plan = schema.plan_settings_fields(self._existing(), values)
+        names = plan["field_order"]
+        for old in ("sb_ae", "ae_enabled", "ae_host", "col_break_sb_ae", "ae_ticket"):
+            self.assertNotIn(old, names)
+        for n in schema.FORGE_BLOCK_NAMES:
+            self.assertIn(n, names)
+        # Forge block sits between Worker and Navigator, in canonical order.
+        self.assertLess(names.index("worker_enabled"), names.index("sb_forge"))
+        self.assertLess(names.index("forge_worker_error"), names.index("sb_nav"))
+        start = names.index("sb_forge")
+        self.assertEqual(names[start:start + len(schema.FORGE_BLOCK_NAMES)],
+                         schema.FORGE_BLOCK_NAMES)
+        self.assertEqual([f["idx"] for f in plan["fields"]],
+                         list(range(1, len(plan["fields"]) + 1)))
+        self.assertEqual(plan["removed"], ["sb_ae", "ae_enabled", "ae_host",
+                                           "col_break_sb_ae", "ae_ticket"])
+
+    def test_plan_is_idempotent(self):
+        values = {"ae_enabled": 0}
+        first = schema.plan_settings_fields(self._existing(), values)
+        second = schema.plan_settings_fields(first["fields"], values)
+        self.assertEqual(second["added"], [])
+        self.assertEqual(second["removed"], [])
+        self.assertEqual(second["field_order"], first["field_order"])
+        # Existing Forge field definitions are preserved, not duplicated.
+        self.assertEqual(len(second["fields"]), len(first["fields"]))
+
+    def test_filled_ae_placeholder_blocks_removal(self):
+        with self.assertRaises(ValueError) as ctx:
+            schema.plan_settings_fields(self._existing(), {"ae_host": "10.0.0.5"})
+        self.assertIn("ae_host", str(ctx.exception))
+        with self.assertRaises(ValueError):
+            schema.plan_settings_fields(self._existing(), {"ae_enabled": 1})
+
+    def test_forge_schema_has_no_old_engine_names(self):
+        docs = [schema.FORGE_ACTION, schema.FORGE_PASS]
+        blobs = []
+        for doc in docs:
+            for f in doc["fields"]:
+                blobs.append(f.get("label") or "")
+                if f.get("fieldtype") == "Select":
+                    blobs.append(f.get("options") or "")
+        for f in schema.FORGE_BLOCK:
+            blobs.append(f.get("label") or "")
+        joined = "\n".join(blobs)
+        for banned in ("Esko", " esk", "AE ", " AE", "Automation Engine"):
+            self.assertNotIn(banned.lower(), joined.lower(), banned)
+        for doc in docs:
+            fields = [f["fieldname"] for f in doc["fields"]]
+            self.assertEqual(len(fields), len(set(fields)), doc["name"])
+
+    def test_pass_and_action_model_matches_worker_contract(self):
+        action_fields = {f["fieldname"] for f in schema.FORGE_ACTION["fields"]}
+        for key in ("code", "label", "engine_workflow", "output_suffix",
+                    "result_state", "active"):
+            self.assertIn(key, action_fields)
+        pass_fields = {f["fieldname"] for f in schema.FORGE_PASS["fields"]}
+        for key in gf.PASS_FIELDS:
+            if key in ("name", "creation", "modified"):
+                continue
+            self.assertIn(key, pass_fields, key)
+        statuses = next(f["options"] for f in schema.FORGE_PASS["fields"]
+                        if f["fieldname"] == "status").split("\n")
+        for status in (gf.STATUS_QUEUED, gf.STATUS_SENT, gf.STATUS_WORKING,
+                       gf.STATUS_DONE, gf.STATUS_FAILED, gf.STATUS_TIMED_OUT):
+            self.assertIn(status, statuses)
+        settings_names = {f["fieldname"] for f in schema.FORGE_BLOCK}
+        for key in ("forge_enabled", "forge_station", "forge_inbox", "forge_outbox",
+                    "forge_poll_seconds", "forge_timeout_minutes",
+                    "forge_stable_seconds", "forge_max_parallel", "forge_actions",
+                    "forge_worker_version", "forge_worker_host",
+                    "forge_worker_last_seen", "forge_worker_error"):
+            self.assertIn(key, settings_names)
+        table = next(f for f in schema.FORGE_BLOCK if f["fieldname"] == "forge_actions")
+        self.assertEqual(table["fieldtype"], "Table")
+        self.assertEqual(table["options"], "Forge Action")
+
+
+class TestForgePermissions(unittest.TestCase):
+    def test_forge_pass_roles_cover_all_job_editors(self):
+        perms = {p["role"]: p for p in schema.FORGE_PASS["permissions"]}
+        for role in ("Gravure Intake", "Gravure Prepress", "Gravure Imaging",
+                     "Gravure QC", "Gravure CS", "Gravure Engraving"):
+            self.assertIn(role, perms)
+            self.assertEqual(perms[role].get("read"), 1, role)
+            self.assertEqual(perms[role].get("create"), 1, role)
+            self.assertEqual(perms[role].get("write"), 1, role)
+        self.assertEqual(perms["Gravure Worker"].get("create"), 1)
+        self.assertEqual(perms["Gravure Worker"].get("read"), 1)
+        self.assertEqual(perms["Gravure Viewer"].get("read"), 1)
+        self.assertFalse(perms["Gravure Viewer"].get("create"))
+        self.assertFalse(perms["Gravure Viewer"].get("write"))
+
+    def test_settings_read_permissions_are_additive_and_idempotent(self):
+        existing = [{"role": "Gravure Intake", "read": 1, "write": 1,
+                     "create": 1, "delete": 1, "share": 1}]
+        plan = schema.plan_settings_permissions(existing)
+        self.assertEqual(plan["added"], list(schema.SETTINGS_READ_ROLES))
+        by_role = {p["role"]: p for p in plan["permissions"]}
+        for role in schema.SETTINGS_READ_ROLES:
+            row = by_role[role]
+            self.assertEqual(row["read"], 1, role)
+            for denied in ("write", "create", "delete", "share", "report", "export"):
+                self.assertEqual(row[denied], 0, f"{role}.{denied}")
+        # Existing permission rows are preserved, not rewritten.
+        self.assertEqual(by_role["Gravure Intake"]["share"], 1)
+        self.assertEqual(by_role["Gravure Intake"]["delete"], 1)
+
+        again = schema.plan_settings_permissions(plan["permissions"])
+        self.assertEqual(again["added"], [])
+        self.assertEqual(again["permissions"], plan["permissions"])
+        self.assertEqual(len(again["permissions"]), len(plan["permissions"]))
+
+
+if __name__ == "__main__":
+    os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+    unittest.main(verbosity=2)

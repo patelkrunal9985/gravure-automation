@@ -1,25 +1,33 @@
 /**
  * Gravure Job — Artwork Upload Panel (Client Script)
  *
- * Renders inside the HTML field 'files_upload_panel' on the Files tab.
- * Only visible when:
- *   - Gravure Settings.file_upload_enabled is on
- *   - job_folder is already set (folders exist on the NAS)
+ * Direct-to-NAS upload over Tailscale (no ERP copy, no worker download):
  *
- * Actions:
- *   - Dropzone + file picker → uploads to ERPNext (private)
- *   - Creates a Gravure File child row with state='Pending', erp_file=<File name>
- *   - Worker picks it up, copies to NAS, verifies SHA-256, deletes ERP copy
+ *   1. Renders inside the HTML field 'files_upload_panel' on the Files tab.
+ *      Only visible when Gravure Settings.file_upload_enabled is on and
+ *      job_folder is already set (folders exist on the NAS).
+ *   2. On drop / file pick the panel inserts a Gravure File row with
+ *      state='Pending' and a one-time ticket in `note`
+ *      ("gravure-upload-v1|<nonce>|<unix expiry>"). Only a logged-in ERP user
+ *      with permission can create that row.
+ *   3. The browser streams the file straight to the upload service on the NAS
+ *      (https://<nas>.<tailnet>.ts.net/upload) with XHR progress. The service
+ *      validates the ticket with ERP, writes the file atomically into the job
+ *      subfolder, verifies SHA-256, and marks the row Received.
  *
- * 'Open folder' links use the custom `gravure:` protocol handled by
- * the Windows registry file (gravure-open-folder.reg).
+ * 'Open folder' links use the custom `gravure:` protocol handled by the
+ * Windows registry file (gravure-open-folder.reg).
  */
+
+// Replaced at deploy time by scripts/create_upload_client_script.py from the
+// GRAVURE_UPLOAD_URL environment variable (e.g. https://gravure-nas.tailxxxx.ts.net).
+const GRAVURE_UPLOAD_URL = "__GRAVURE_UPLOAD_URL__";
 
 frappe.ui.form.on("Gravure Job", {
     refresh(frm) {
         if (frm.is_new()) return;
 
-        // Fetch settings needed for the panel
+        // Fetch settings needed by the panel
         frappe.call({
             method: "frappe.client.get_value",
             args: {
@@ -40,11 +48,53 @@ frappe.ui.form.on("Gravure Job", {
     },
 });
 
+function gravureCall(method, args) {
+    return new Promise((resolve, reject) => {
+        frappe.call({
+            method: method,
+            args: args,
+            callback: (r) => resolve(r && r.message),
+            error: (xhr) => {
+                let msg = "ERP request failed";
+                try {
+                    const j = xhr && xhr.responseJSON;
+                    if (j) {
+                        const sm = j._server_messages
+                            ? JSON.parse(j._server_messages).map((m) => {
+                                try { return JSON.parse(m).message || m; } catch (e) { return m; }
+                            }).join(" | ")
+                            : "";
+                        msg = sm || j.exception || j.exc || msg;
+                    }
+                } catch (e) { /* keep default */ }
+                reject(new Error(String(msg).slice(0, 400)));
+            },
+        });
+    });
+}
+
+function gravureRandomHex(bytes) {
+    const arr = new Uint8Array(bytes);
+    if (window.crypto && window.crypto.getRandomValues) {
+        window.crypto.getRandomValues(arr);
+    } else {
+        for (let i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+    }
+    return Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function gravureFmtBytes(n) {
+    const v = Number(n || 0);
+    if (v < 1024) return v + " B";
+    if (v < 1024 * 1024) return (v / 1024).toFixed(1) + " KB";
+    return (v / (1024 * 1024)).toFixed(2) + " MB";
+}
+
 async function renderUploadPanel($panel, frm, settings, jobFolder) {
     const nasSmbRoot = (settings?.nas_smb_root || "").trim();
     const hasUnc = nasSmbRoot.length > 0;
 
-    // Known roles -> fixed subfolders (must match worker.ROLE_SUBFOLDER).
+    // Known roles -> fixed subfolders (must match worker/server ROLE_SUBFOLDER).
     // 'Artpro JPG' is the role name; its folder keeps the existing NAS name
     // 'Artpro Approved' (role mapped to folder, folder not renamed).
     const ROLE_SUBFOLDER = {
@@ -57,17 +107,14 @@ async function renderUploadPanel($panel, frm, settings, jobFolder) {
     const roles = Object.keys(ROLE_SUBFOLDER);
     const currentRole = roles[0];
 
-    // Build the display path (full NAS path for humans) and the relative path (for URI/UNC)
     function buildPaths(role) {
         const sub = ROLE_SUBFOLDER[role];
         if (!jobFolder) return { display: "", relative: "" };
         const full = jobFolder.replace(/\\/g, "/").replace(/\/+$/, "") + "/" + sub;
-        // Relative part after KGAUTOMATION/ for gravure: URI and UNC
         const relative = full.replace(/^.*?KGAUTOMATION\//i, "");
         return { display: full, relative };
     }
 
-    // Generate a gravure: URI for the folder
     function gravureUri(relative) {
         return "gravure:" + encodeURI(relative);
     }
@@ -95,7 +142,7 @@ async function renderUploadPanel($panel, frm, settings, jobFolder) {
             data-unc="${uncPath}"
             style="white-space:nowrap;"
             title="Opens the folder in Explorer (requires the gravure: protocol handler)">
-      📁 Open folder
+      📂 Open folder
     </button>
     ` : `
     <span class="text-muted" style="font-size:12px;">
@@ -124,7 +171,7 @@ async function renderUploadPanel($panel, frm, settings, jobFolder) {
       Drop artwork here, or click to browse
     </div>
     <div style="font-size:12px; color:#9ca3af;">
-      PDF · AI · CDR · ZIP · JPG · PNG — any size, no limit on this site
+      PDF · AI · CDR · ZIP · JPG · PNG — up to 150 MB, straight to the NAS
     </div>
     <input type="file" id="gravure-file-input" multiple
            style="display:none;"
@@ -153,10 +200,15 @@ async function renderUploadPanel($panel, frm, settings, jobFolder) {
     const $drop = $panel.find(".dropzone");
     const $input = $panel.find("#gravure-file-input");
 
-    // Guard to prevent double-firing from drop + change events
     let isUploading = false;
 
-    $drop.on("click", () => $input.trigger("click"));
+    $drop.on("click", (e) => {
+        // The file input lives inside the dropzone; its click bubbles up here.
+        // Ignore bubbled input clicks to avoid infinite trigger recursion.
+        if ($(e.target).closest("#gravure-file-input").length) return;
+        $input.trigger("click");
+    });
+    $input.on("click", (e) => e.stopPropagation());
     $drop.on("dragover dragenter", (e) => {
         e.preventDefault(); e.stopPropagation();
         $drop.css({ borderColor: "#2563eb", background: "#eff6ff" });
@@ -177,9 +229,9 @@ async function renderUploadPanel($panel, frm, settings, jobFolder) {
         if (isUploading) return;
         if ($input[0].files.length) {
             isUploading = true;
-            handleFiles($input[0].files).finally(() => { 
-                isUploading = false; 
-                $input.val(""); 
+            handleFiles($input[0].files).finally(() => {
+                isUploading = false;
+                $input.val("");
             });
         }
     });
@@ -212,19 +264,22 @@ async function renderUploadPanel($panel, frm, settings, jobFolder) {
             }
         }
 
-        $prog.html(`<div class="text-muted" style="font-size:12.5px;">Uploading ${fileList.length} file(s) as <b>${frappe.utils.escape_html(role)}</b>…</div>`);
-
+        const list = Array.from(fileList);
         try {
-            await uploadFiles(fileList, role, frm, ROLE_SUBFOLDER);
+            for (let i = 0; i < list.length; i++) {
+                await uploadOne(list[i], role, subfolder, frm, $prog, i + 1, list.length);
+            }
             $prog.html(`<div style="color:#166534; background:#ecfdf5; border:1px solid #a7f3d0; padding:8px 12px; border-radius:6px; font-size:12.5px;">
-                ✓ ${fileList.length} file(s) uploaded. The worker will copy them to the NAS within ~15 seconds.
+                ✓ ${list.length} file(s) uploaded to the NAS and verified (SHA-256).
               </div>`);
             setTimeout(() => $prog.fadeOut(), 5000);
         } catch (err) {
             console.error(err);
             $prog.html(`<div style="color:#b91c1c; background:#fef2f2; border:1px solid #fecaca; padding:8px 12px; border-radius:6px; font-size:12.5px;">
-                ✗ Upload failed: ${err.message || err}
+                ✗ Upload failed: ${frappe.utils.escape_html(err.message || String(err))}
               </div>`);
+        } finally {
+            frm.reload_doc();
         }
     }
 
@@ -234,6 +289,119 @@ async function renderUploadPanel($panel, frm, settings, jobFolder) {
         if (uri) {
             window.location.href = uri;
         }
+    });
+}
+
+async function uploadOne(file, role, subfolder, frm, $prog, index, total) {
+    if (!GRAVURE_UPLOAD_URL || GRAVURE_UPLOAD_URL.indexOf("__GRAVURE_UPLOAD_URL__") === 0) {
+        throw new Error("Upload endpoint is not configured (GRAVURE_UPLOAD_URL).");
+    }
+    const ev = frappe.utils.escape_html;
+    const token = gravureRandomHex(16); // 32 lowercase hex chars
+    const expires = Math.floor(Date.now() / 1000) + 900; // 15 minutes
+    const ticketNote = `gravure-upload-v1|${token}|${expires}`;
+
+    let rowName = null;
+    try {
+        const inserted = await gravureCall("frappe.client.insert", {
+            doc: {
+                doctype: "Gravure File",
+                parenttype: "Gravure Job",
+                parent: frm.doc.name,
+                parentfield: "files",
+                filename: file.name,
+                role: role,
+                state: "Pending",
+                size: String(file.size),
+                subfolder: subfolder,
+                uploaded_by: frappe.session.user,
+                uploaded_on: frappe.datetime.now_datetime(),
+                attempts: 0,
+                error: "",
+                note: ticketNote,
+            },
+        });
+        rowName = inserted && inserted.name;
+        if (!rowName) throw new Error("ERP did not return a row id for the upload ticket");
+    } catch (err) {
+        throw new Error(`could not create upload ticket in ERP: ${err.message || err}`);
+    }
+
+    const $line = $(`
+      <div class="gravure-upload-line" style="margin-bottom:6px;">
+        <div style="font-size:12.5px; color:#374151;">
+          <span class="text-muted">(${index}/${total})</span>
+          <b>${ev(file.name)}</b>
+          <span class="gravure-upload-text text-muted"></span>
+        </div>
+        <div style="height:6px; background:#e5e7eb; border-radius:3px; overflow:hidden; margin-top:4px;">
+          <div class="gravure-upload-bar" style="height:100%; width:0%; background:#2563eb;"></div>
+        </div>
+      </div>`);
+    $prog.append($line);
+    const $text = $line.find(".gravure-upload-text");
+    const $bar = $line.find(".gravure-upload-bar");
+
+    const startedAt = Date.now();
+    try {
+        await xhrUpload(file, frm.doc.name, rowName, token, (loaded, totalBytes) => {
+            const pct = totalBytes ? Math.min(100, Math.round((loaded / totalBytes) * 100)) : 0;
+            const secs = Math.max(0.2, (Date.now() - startedAt) / 1000);
+            const speed = loaded / secs;
+            const eta = speed > 0 && totalBytes ? Math.max(0, Math.round((totalBytes - loaded) / speed)) : 0;
+            $bar.css("width", pct + "%");
+            $text.text(` — ${pct}% (${gravureFmtBytes(loaded)} / ${gravureFmtBytes(totalBytes)}, ` +
+                       `${gravureFmtBytes(speed)}/s, ~${eta}s left)`);
+        });
+        $bar.css("width", "100%").css("background", "#16a34a");
+        $text.text(" — uploaded and verified");
+    } catch (err) {
+        $bar.css("background", "#dc2626");
+        $text.text(" — failed");
+        const msg = String(err.message || err);
+        // Best effort: mark the Pending ticket row Failed so the table shows it.
+        try {
+            await gravureCall("frappe.client.set_value", {
+                doctype: "Gravure File",
+                name: rowName,
+                fieldname: { state: "Failed", error: msg.slice(0, 500) },
+            });
+        } catch (e) {
+            console.warn("[Gravure] could not mark ticket row Failed:", e);
+        }
+        throw new Error(`${file.name}: ${msg}`);
+    }
+}
+
+function xhrUpload(file, jobName, rowName, token, onProgress) {
+    return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        const url = GRAVURE_UPLOAD_URL.replace(/\/+$/, "") + "/upload";
+        xhr.open("POST", url, true);
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
+        xhr.setRequestHeader("X-Gravure-Job", jobName);
+        xhr.setRequestHeader("X-Gravure-Row", rowName);
+        xhr.setRequestHeader("X-Gravure-Token", token);
+        xhr.timeout = 0; // no client timeout: a 100 MB upload can take minutes
+        xhr.upload.onprogress = (e) => {
+            if (e.lengthComputable && onProgress) onProgress(e.loaded, e.total);
+        };
+        xhr.onload = () => {
+            let body = null;
+            try { body = JSON.parse(xhr.responseText || "{}"); } catch (e) { /* ignore */ }
+            if (xhr.status >= 200 && xhr.status < 300 && body && body.ok) {
+                resolve(body);
+            } else {
+                const msg = (body && (body.error || body.message))
+                    || `Upload failed: HTTP ${xhr.status}`;
+                reject(new Error(msg));
+            }
+        };
+        xhr.onerror = () => reject(new Error(
+            "Cannot reach the upload endpoint — is Tailscale connected on this laptop?"));
+        xhr.ontimeout = () => reject(new Error("Upload timed out"));
+        xhr.onabort = () => reject(new Error("Upload aborted"));
+        xhr.send(file);
     });
 }
 
@@ -254,66 +422,4 @@ function confirmOverwrite(replacements) {
             () => resolve(false)
         );
     });
-}
-
-// Upload via direct FormData POST to /api/method/upload_file (private)
-async function uploadFiles(fileList, role, frm, roleSubfolderMap) {
-    const uploaded = [];
-    for (const file of fileList) {
-        const formData = new FormData();
-        formData.append("file", file);
-        formData.append("is_private", "1");
-        formData.append("folder", "Home/Attachments");
-        formData.append("doctype", "Gravure Job");
-        formData.append("docname", frm.doc.name);
-
-        const resp = await fetch("/api/method/upload_file", {
-            method: "POST",
-            body: formData,
-            headers: {
-                "X-Frappe-CSRF-Token": frappe.csrf_token,
-            },
-        });
-
-        if (!resp.ok) {
-            throw new Error(`Upload failed: HTTP ${resp.status}`);
-        }
-
-        const result = await resp.json();
-        const f = result.message || result.data || {};
-        uploaded.push({
-            name: f.name,
-            file_name: f.file_name || file.name,
-            file_url: f.file_url,
-            file_size: f.file_size || file.size,
-            content_hash: f.content_hash || "",
-        });
-    }
-
-    // Create Gravure File rows for each uploaded file
-    for (const f of uploaded) {
-        await frappe.call({
-            method: "frappe.client.insert",
-            args: {
-                doc: {
-                    doctype: "Gravure File",
-                    parenttype: "Gravure Job",
-                    parent: frm.doc.name,
-                    parentfield: "files",
-                    filename: f.file_name,
-                    role: role,
-                    state: "Pending",
-                    size: f.file_size,
-                    sha256: f.content_hash || "",
-                    erp_file: f.name,
-                    uploaded_by: frappe.session.user,
-                    uploaded_on: frappe.datetime.now_datetime(),
-                    attempts: 0,
-                    subfolder: roleSubfolderMap[role],
-                },
-            },
-        });
-    }
-
-    frm.reload_doc();
 }

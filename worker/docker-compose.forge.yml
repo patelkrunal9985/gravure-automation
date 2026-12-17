@@ -1,0 +1,27 @@
+# Forge execution worker — separate container next to gravure-agent.
+#
+# Reuses the same NAS folder as the main worker (/share/Container/gravure-worker):
+#   gravure_forge.py, gravure_worker.py, folder_rule.py, worker.env
+# Do not create or commit worker/worker.env.
+#
+# Forge staging MUST be outside /share/KGAUTOMATION and must already exist on
+# the NAS before Forge is enabled. The station needs the same inbox/outbox.
+# Adjust the staging share name here and in Gravure Settings -> Forge.
+version: "3.8"
+services:
+  gravure-forge:
+    image: python:3.11-slim
+    working_dir: /app
+    volumes:
+      # the KGAUTOMATION shared folder — source files are read, outputs written
+      - /share/KGAUTOMATION:/share/KGAUTOMATION
+      # staging share — inbox/outbox passed between worker and processing station
+      - /share/FORGE_STAGING:/share/FORGE_STAGING
+      # worker code + worker.env, read-only
+      - /share/Container/gravure-worker:/app:ro
+    command: ["python", "-u", "/app/gravure_forge.py"]
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONDONTWRITEBYTECODE=1
+      - TZ=Asia/Kolkata
+    restart: unless-stopped

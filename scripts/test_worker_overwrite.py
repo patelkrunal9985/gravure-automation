@@ -1,6 +1,6 @@
-"""Offline tests for worker 1.4: overwrite in place, Superseded rows,
-auto 'Files Received', and --repair-dirs.
+"""Offline tests for worker 1.5 helpers: atomic overwrite + --repair-dirs.
 
+(Ticket-driven direct upload is covered by test_upload_server.py.)
 No ERP and no NAS required — a fake ERP and a temp folder stand in.
 Run:  py scripts/test_worker_overwrite.py
 """
@@ -118,88 +118,6 @@ def main():
             check("mismatch message says NOT verified", "NOT verified" in str(exc), str(exc))
         check("no temp leftovers after failure",
               not any(gw.TEMP_MARKER in p.name for p in jpg.iterdir()))
-
-        # fresh folder for the process_file tests
-        job = root / "2627" / "July" / "CUST" / "JOB2"
-        jpg = job / "JPG"
-        jpg.mkdir(parents=True)
-        (job / "Customer Files").mkdir()
-        (job / "Kreativ Files").mkdir()
-        (job / "Artpro Approved").mkdir()
-
-        rows = {
-            "row-1": {"name": "row-1", "parent": "JOB", "role": "JPG", "state": "Pending",
-                      "filename": "art.pdf", "attempts": 0, "version": 1,
-                      "erp_file": "FILE-1", "full_path": "", "sha256": "", "note": ""},
-        }
-        files_meta = {
-            "FILE-1": {"file_name": "art.pdf", "file_url": "/private/files/f1"},
-            "FILE-2": {"file_name": "art.pdf", "file_url": "/private/files/f2"},
-            "FILE-3": {"file_name": "art.pdf", "file_url": "/private/files/f3"},
-        }
-        erp = FakeErp(rows, files_meta)
-        erp.bytes["/private/files/f1"] = b"FIRST VERSION"
-        w = gw.Worker(erp, root)
-
-        print("\n= 4. process_file: first upload -> Received, v1, Files Received")
-        row = dict(rows["row-1"], job_folder=str(job))
-        res = w.process_file(row)
-        check("returned received", res == "received", res)
-        check("JPG folder has exact name", (jpg / "art.pdf").read_bytes() == b"FIRST VERSION")
-        check("no _v files", sorted(p.name for p in jpg.iterdir()) == ["art.pdf"])
-        check("row Received", rows["row-1"]["state"] == "Received")
-        check("subfolder JPG", rows["row-1"]["subfolder"] == "JPG")
-        check("version 1", rows["row-1"]["version"] == 1)
-        check("ERP copy deleted", erp.deleted == [("File", "FILE-1")], str(erp.deleted))
-        check("workflow advanced", erp.actions == [("Gravure Job", "JOB", "Receive Artwork")],
-              str(erp.actions))
-        check("state now Files Received", erp.workflow_state == "Files Received")
-
-        print("\n= 5. process_file: same name, new content -> replaced, Superseded, v2")
-        rows["row-2"] = {"name": "row-2", "parent": "JOB", "role": "JPG", "state": "Pending",
-                         "filename": "art.pdf", "attempts": 0, "version": 1,
-                         "erp_file": "FILE-2", "full_path": "", "sha256": "", "note": ""}
-        erp.bytes["/private/files/f2"] = b"SECOND VERSION - DIFFERENT"
-        res2 = w.process_file(dict(rows["row-2"], job_folder=str(job)))
-        check("returned received", res2 == "received", res2)
-        check("still one file, same name", sorted(p.name for p in jpg.iterdir()) == ["art.pdf"],
-              str(sorted(p.name for p in jpg.iterdir())))
-        check("content is second version",
-              (jpg / "art.pdf").read_bytes() == b"SECOND VERSION - DIFFERENT")
-        check("new row Received v2", rows["row-2"]["state"] == "Received" and
-              rows["row-2"]["version"] == 2,
-              f"{rows['row-2'].get('state')} v{rows['row-2'].get('version')}")
-        check("note records replaced sha",
-              "Replaced existing file" in rows["row-2"]["note"] and
-              sha(b"FIRST VERSION")[:16] in rows["row-2"]["note"],
-              rows["row-2"].get("note", ""))
-        check("older row Superseded",
-              rows["row-1"]["state"] == "Superseded", rows["row-1"].get("state", ""))
-        check("older row note keeps old sha",
-              sha(b"FIRST VERSION")[:16] in rows["row-1"]["note"],
-              rows["row-1"].get("note", ""))
-        check("workflow NOT advanced again (was already Files Received)",
-              len(erp.actions) == 1, str(erp.actions))
-        check("stage mentions replaced in place",
-              any("Replaced existing file in place" in s.get("log", "") for s in erp.stages),
-              str([s.get("log", "")[:60] for s in erp.stages]))
-        check("ERP copy deleted for row-2", ("File", "FILE-2") in erp.deleted)
-
-        print("\n= 6. process_file: identical content is NOT rewritten")
-        rows["row-3"] = {"name": "row-3", "parent": "JOB", "role": "JPG", "state": "Pending",
-                         "filename": "art.pdf", "attempts": 0, "version": 1,
-                         "erp_file": "FILE-3", "full_path": "", "sha256": "", "note": ""}
-        erp.bytes["/private/files/f3"] = b"SECOND VERSION - DIFFERENT"
-        mtime_before = (jpg / "art.pdf").stat().st_mtime_ns
-        res3 = w.process_file(dict(rows["row-3"], job_folder=str(job)))
-        check("returned received", res3 == "received", res3)
-        check("file not rewritten (mtime unchanged)",
-              (jpg / "art.pdf").stat().st_mtime_ns == mtime_before)
-        check("no _v files", sorted(p.name for p in jpg.iterdir()) == ["art.pdf"])
-        check("row-3 note says identical", "Identical content" in rows["row-3"]["note"],
-              rows["row-3"].get("note", ""))
-        check("row-2 still active (not Superseded)",
-              rows["row-2"]["state"] == "Received", rows["row-2"].get("state", ""))
 
         print("\n= 7. repair_job_dirs creates only the missing JPG folder")
         job3 = root / "2627" / "July" / "CUST" / "JOB3"

@@ -4,6 +4,7 @@ Idempotent. The script source is read from the .js file so it can be edited
 without re-generating Python strings.
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -14,12 +15,28 @@ APPLY = "--apply" in sys.argv
 
 NAME = "Gravure Job Artwork Upload"
 DT = "Gravure Job"
+URL_PLACEHOLDER = "__GRAVURE_UPLOAD_URL__"
 
 JS_PATH = Path(__file__).resolve().parent.parent / "worker" / "gravure_upload_panel.js"
 if not JS_PATH.is_file():
     raise SystemExit(f"JS source not found at {JS_PATH}")
 
 script_text = JS_PATH.read_text(encoding="utf-8")
+
+# The panel posts straight to the Tailscale HTTPS endpoint on the NAS. The URL
+# is per-deployment (MagicDNS name), so it is injected here and never guessed.
+upload_url = (os.getenv("GRAVURE_UPLOAD_URL") or "").strip().rstrip("/")
+if URL_PLACEHOLDER in script_text:
+    if not upload_url:
+        raise SystemExit(
+            "GRAVURE_UPLOAD_URL is not set. Example:\n"
+            "  $env:GRAVURE_UPLOAD_URL='https://gravure-upload.<tailnet>.ts.net'")
+    if not upload_url.startswith("https://"):
+        raise SystemExit(f"GRAVURE_UPLOAD_URL must start with https:// (got {upload_url!r})")
+    script_text = script_text.replace(URL_PLACEHOLDER, upload_url)
+if URL_PLACEHOLDER in script_text:
+    raise SystemExit("internal error: placeholder still present in script")
+print(f"Upload endpoint: {upload_url or '(no placeholder in JS)'}")
 
 exists = fr.exists("Client Script", NAME)
 if exists:

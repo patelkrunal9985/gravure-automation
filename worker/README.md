@@ -66,9 +66,10 @@ and the container is pointed at them:
 | Volume 2 | `/share/KGAUTOMATION` → `/share/KGAUTOMATION` (read/write) |
 | Env | `PYTHONUNBUFFERED=1`, `PYTHONDONTWRITEBYTECODE=1` |
 
-Everything else — NAS root, poll interval, Esko AE, Navigator — is read from
-**Gravure Settings** in ERPNext on every poll, so it can be changed without
-touching the container.
+Everything else — NAS root, poll interval, Forge — is read from **Gravure
+Settings** in ERPNext on every poll, so it can be changed without touching the
+container. The Forge execution loop is documented separately in
+[FORGE_CONNECTION.md](FORGE_CONNECTION.md).
 
 Do **not** change the right-hand sides (`/app`, `/share/KGAUTOMATION`). The
 worker refuses to run if the last folder is not `KGAUTOMATION` — that guard is

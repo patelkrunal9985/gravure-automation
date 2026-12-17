@@ -77,18 +77,13 @@ from folder_rule import (
     safe_root,
 )
 
-WORKER_VERSION = "1.4"
-USER_AGENT = "GravureWorker/1.4 (+https://kreativgravures.com)"
+WORKER_VERSION = "1.5"
+USER_AGENT = "GravureWorker/1.5 (+https://kreativgravures.com)"
 
 PENDING_STATES = ("Draft", "Folders Requested")
 FOLDER_ACTION = "Create Folders"
 SETTINGS_URL = "/api/resource/Gravure%20Settings/Gravure%20Settings"
 HEARTBEAT_SECONDS = 60
-
-# Artwork rows the worker owns. 'Pending' = uploaded, not yet on the NAS.
-# 'Failed' is retried a few times so a network blip is not a permanent failure.
-FILE_PICKUP_STATES = ("Pending", "Failed")
-MAX_FILE_ATTEMPTS = 3
 
 # The only roles that have a fixed folder on the NAS. Anything not listed is
 # refused rather than defaulted - a made-up folder name would be invisible to
@@ -187,13 +182,17 @@ class Erp:
         except urllib.error.URLError as exc:
             raise ErpError(0, f"cannot reach {self.base}: {exc.reason}") from exc
 
-    def get_list(self, doctype: str, fields: list, filters: list, limit: int = 0):
-        q = urllib.parse.urlencode({
+    def get_list(self, doctype: str, fields: list, filters: list, limit: int = 0,
+                 order_by: str | None = None):
+        params = {
             "doctype": doctype,
             "fields": json.dumps(fields),
             "filters": json.dumps(filters),
             "limit_page_length": limit,
-        })
+        }
+        if order_by:
+            params["order_by"] = order_by
+        q = urllib.parse.urlencode(params)
         payload = self._req("GET", f"/api/method/frappe.client.get_list?{q}")
         if isinstance(payload, list):
             return payload
@@ -207,36 +206,6 @@ class Erp:
     def update(self, doctype: str, name: str, values: dict):
         return self._req("PUT", f"/api/resource/{urllib.parse.quote(doctype)}/"
                                 f"{urllib.parse.quote(name, safe='')}", values)
-
-    def delete_doc(self, doctype: str, name: str):
-        return self._req("DELETE", f"/api/resource/{urllib.parse.quote(doctype)}/"
-                                   f"{urllib.parse.quote(name, safe='')}")
-
-    def download(self, file_url: str, timeout: int = 300) -> bytes:
-        """Fetch the raw bytes of an uploaded file, with the API token.
-
-        Private files (/private/files/...) are permission-checked by Frappe, so
-        the same token that reads the record authorises the bytes.
-        """
-        # URL-encode the path component (spaces, special chars) but keep the leading /
-        path = file_url if file_url.startswith("/") else "/" + file_url
-        encoded_path = urllib.parse.quote(path, safe="/:")
-        req = urllib.request.Request(
-            self.base + encoded_path,
-            headers={
-                "Authorization": f"token {self.key}:{self.secret}",
-                "User-Agent": USER_AGENT,
-            },
-            method="GET",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read()
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode("utf-8", "replace")
-            raise ErpError(exc.code, f"download {file_url}: {body[:200]}") from exc
-        except urllib.error.URLError as exc:
-            raise ErpError(0, f"download {file_url}: {exc.reason}") from exc
 
     def apply_action(self, doctype: str, name: str, action: str):
         return self._req("POST", "/api/method/frappe.model.workflow.apply_workflow", {
@@ -778,238 +747,6 @@ class Worker:
                 log(f"  OK    {name}: all subfolders present")
         return total
 
-    # -- artwork files --------------------------------------------------------
-
-    def pending_files(self) -> list:
-        """Uploaded Artwork rows that are not on the NAS yet.
-
-        Since Gravure File is a child table (istable=1), we cannot query it
-        directly. Instead, we fetch Gravure Jobs that have files in the
-        pickup states, then extract the matching child rows.
-        """
-        # Get jobs that have at least one file in Pending/Failed state
-        # We use a subquery-like approach: get all jobs, then filter their files
-        jobs = self.erp.get_list(
-            "Gravure Job",
-            ["name", "job_folder"],
-            [["Gravure Job", "job_folder", "is", "set"]],
-            limit=100,
-        ) or []
-
-        out = []
-        for job in jobs:
-            job_name = job.get("name")
-            job_folder = job.get("job_folder")
-            if not job_folder:
-                continue
-
-            # Get the full job doc to access the files child table
-            try:
-                doc = self.erp.get_doc("Gravure Job", job_name)
-            except ErpError:
-                continue
-
-            files = doc.get("files") or []
-            for f in files:
-                if f.get("state") not in FILE_PICKUP_STATES:
-                    continue
-                try:
-                    attempts = int(f.get("attempts") or 0)
-                except (TypeError, ValueError):
-                    attempts = 0
-                if attempts >= MAX_FILE_ATTEMPTS:
-                    continue
-                # Add parent job info to the row for process_file
-                f["parent"] = job_name
-                f["job_folder"] = job_folder
-                out.append(f)
-
-                if len(out) >= 20:
-                    return out
-        return out
-
-    def process_file(self, row: dict) -> str:
-        row_name = row.get("name")
-        job_name = row.get("parent")
-        role = (row.get("role") or "").strip()
-        started = _now()
-
-        # Skip if already processed: state is Received with valid full_path and sha256
-        if (row.get("state") == "Received" and 
-            row.get("full_path") and 
-            row.get("sha256")):
-            log(f"  SKIP  {row_name}: already Received with valid path and hash")
-            return "already received"
-
-        try:
-            attempts = int(row.get("attempts") or 0) + 1
-        except (TypeError, ValueError):
-            attempts = 1
-
-        try:
-            if not job_name:
-                raise RuleError("the file row has no parent job")
-            if role not in ROLE_SUBFOLDER:
-                raise RuleError(
-                    f"role {role!r} has no folder on the NAS. Known roles: "
-                    + ", ".join(sorted(ROLE_SUBFOLDER))
-                )
-            folder = str(row.get("job_folder") or "").strip()
-            if not folder:
-                raise RuleError("job_folder is empty - create the folders first")
-
-            dest_dir = assert_inside(Path(folder) / ROLE_SUBFOLDER[role], self.root)
-
-            erp_file = str(row.get("erp_file") or "").strip()
-            if not erp_file:
-                raise RuleError("erp_file is empty - there is nothing to copy")
-
-            meta = self.erp.get_doc("File", erp_file)
-            file_url = str(meta.get("file_url") or "").strip()
-            if not file_url:
-                raise RuleError("the ERP File record has no file_url")
-
-            name = safe_filename(meta.get("file_name") or row.get("filename") or erp_file)
-            log(f"  {name}: {erp_file} -> {dest_dir}")
-
-            if self.dry_run:
-                log(f"  WOULD copy {name} into {dest_dir}")
-                return "dry-run"
-
-            data = self.erp.download(file_url)
-            if not data:
-                raise RuleError("the uploaded file is empty (0 bytes)")
-
-            expected = hashlib.sha256(data).hexdigest()
-
-            # Identical content already in the folder: do not rewrite anything.
-            existing = find_existing_by_sha256(dest_dir, expected)
-            previous = None
-            if existing:
-                log(f"  SKIP  {name}: identical content already exists as {existing.name}")
-                target = existing
-                got = expected
-            else:
-                written = write_over_file(dest_dir, name, data, expected)
-                target = written["target"]
-                got = written["sha256"]
-                previous = written["previous"]
-
-            log(f"  OK    {name}: {target} ({len(data)} bytes, sha {got[:12]})"
-                + (f"  [replaced {previous['sha256'][:12]}]" if previous else ""))
-
-            # ---- audit trail: version, superseded rows, note ---------------
-            try:
-                job_doc = self.erp.get_doc("Gravure Job", job_name)
-            except ErpError:
-                job_doc = {}
-            files = list(job_doc.get("files") or [])
-            same_path = [
-                f for f in files
-                if f.get("name") != row_name
-                and str(f.get("full_path") or "").strip()
-                and _norm_path(f.get("full_path")) == _norm_path(target)
-            ]
-            active = [f for f in same_path if f.get("state") != SUPERSEDED_STATE]
-            versions = []
-            for f in same_path:
-                try:
-                    versions.append(int(f.get("version") or 1))
-                except (TypeError, ValueError):
-                    versions.append(1)
-            # version = the write generation of this path's current content
-            if previous is not None or not existing:
-                version = (max(versions) + 1) if versions else 1
-            else:
-                version = max(versions) if versions else 1
-
-            note = ""
-            if previous is not None:
-                note = (f"Replaced existing file: sha256 {previous['sha256'][:16]}..., "
-                        f"{previous['size']} bytes, modified {previous['modified']}")
-            elif existing is not None:
-                note = f"Identical content already on NAS as {existing.name}; not rewritten."
-
-            self.erp.update("Gravure File", row_name, {
-                "state": "Received",
-                "filename": target.name,
-                "subfolder": ROLE_SUBFOLDER[role],
-                "full_path": str(target),
-                "size": str(len(data)),
-                "sha256": got,
-                "version": version,
-                "attempts": attempts,
-                "error": "",
-                "note": note[:NOTE_MAX],
-            })
-
-            # Older row(s) for the same path are kept, marked Superseded.
-            if previous is not None:
-                for old in active:
-                    old_sha = str(old.get("sha256") or "").strip()
-                    old_note = ("Superseded by a later upload of the same name; "
-                                "replaced in place on the NAS. Was sha256 "
-                                + (f"{old_sha[:16]}..." if old_sha else "UNKNOWN"))
-                    try:
-                        self.erp.update("Gravure File", old.get("name"), {
-                            "state": SUPERSEDED_STATE,
-                            "note": old_note[:NOTE_MAX],
-                        })
-                    except ErpError as exc:
-                        log(f"  WARN  {old.get('name')}: could not mark Superseded: {exc}")
-
-            # Delete the ERP copy only now that the NAS copy is proven.
-            deleted_note = "ERP copy deleted after verification"
-            try:
-                self.erp.delete_doc("File", erp_file)
-                self.erp.update("Gravure File", row_name, {"erp_file": ""})
-            except ErpError as exc:
-                deleted_note = (f"ERP copy kept: deleting it failed "
-                                f"({exc.message}) - remove it by hand")
-                log(f"  NOTE  {row_name}: {deleted_note}")
-                self.erp.update("Gravure File", row_name,
-                                {"error": deleted_note[:500]})
-
-            replaced_note = ""
-            if previous is not None:
-                replaced_note = (
-                    f"Replaced existing file in place: old sha256 {previous['sha256']}, "
-                    f"{previous['size']} bytes, modified {previous['modified']} "
-                    f"(old bytes are not kept).\n"
-                )
-            self._add_stage(
-                job_name, "Receive artwork", "DONE",
-                f"Copied {target.name} into {ROLE_SUBFOLDER[role]}.\n"
-                f"sha256 {got}\n{replaced_note}{deleted_note}",
-                started,
-            )
-
-            # First file on a job that only has its folders -> Files Received.
-            self._ensure_files_received(
-                job_name,
-                f"First file received: {ROLE_SUBFOLDER[role]}/{target.name} "
-                f"(uploaded via ERP)",
-            )
-
-            return "received"
-
-        except (RuleError, ErpError, OSError) as exc:
-            msg = str(exc)
-            log(f"  FAIL  {row_name} ({job_name}): {msg}")
-            if not self.dry_run:
-                try:
-                    self.erp.update("Gravure File", row_name, {
-                        "state": "Failed",
-                        "attempts": attempts,
-                        "error": msg[:500],
-                    })
-                    if job_name:
-                        self._add_stage(job_name, "Receive artwork", "FAILED",
-                                        msg, started)
-                except Exception as inner:
-                    log(f"        (could not record the failure in ERP: {inner})")
-            return f"failed: {msg}"
-
     # -- NAS discovery (read-only) -------------------------------------------
 
     def discover_manual_files(self, only: str = "") -> int:
@@ -1126,23 +863,15 @@ class Worker:
             return 0
 
         jobs = self.pending()
-        files = self.pending_files()
 
-        if not jobs and not files:
-            log(f"idle · root={self.root}")
+        if not jobs:
+            log(f"idle \u00b7 root={self.root}")
 
         if jobs:
-            log(f"{len(jobs)} job(s) waiting for folders · root={self.root}")
+            log(f"{len(jobs)} job(s) waiting for folders \u2192 root={self.root}")
             for job in jobs:
                 log(f"- {job.get('name')}  ({job.get('workflow_state')})")
                 self.process(job)
-
-        if files:
-            log(f"{len(files)} artwork file(s) to copy · root={self.root}")
-            for row in files:
-                log(f"- {row.get('parent')}  {row.get('filename')}  "
-                    f"({row.get('state')}, attempt {row.get('attempts') or 0})")
-                self.process_file(row)
 
         # Read-only: mirror files dropped straight onto the NAS into the Files table.
         self._maybe_discover()
@@ -1271,16 +1000,6 @@ def main() -> int:
             print(f"Cannot list Gravure Job: {exc}", file=sys.stderr)
             return 2
 
-        try:
-            files = worker.pending_files()
-            print(f"\nArtwork files waiting to be copied: {len(files)}")
-            for r in files:
-                print(f"  - {r.get('parent')}  {r.get('filename')}  "
-                      f"role={r.get('role')!r}  state={r.get('state')}  "
-                      f"attempts={r.get('attempts') or 0}")
-        except ErpError as exc:
-            print(f"Cannot list Gravure File: {exc}", file=sys.stderr)
-            return 2
         return 0
 
     if "--repair-dirs" in sys.argv:
