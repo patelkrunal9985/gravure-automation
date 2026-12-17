@@ -262,15 +262,23 @@ installed). No ERP, NAS or station is contacted by either test.
   `build_forge_connection.py` carries the same length, but it only *creates*
   DocTypes — it skips ones that already exist, so an existing site needs the
   length changed directly on the DocType.
-- **A `Manual` row keeps the SHA-256 it was scanned with, forever.** Discovery
-  skips files already in the Files table (`known_paths`), so ⟳ Refresh Now never
-  re-hashes an existing row. If the scan caught the file mid-copy, every Forge
-  pass then fails with "source file on the NAS does not match the SHA-256
-  recorded in ERP". Repair with `scripts/fix_stale_manual_hash.py` (dry run
-  first): it re-reads the real file, rewrites `sha256` / `size` / `uploaded_on`
-  on that one row, and optionally queues a fresh pass. Nothing on the NAS is
-  modified. A proper fix is to let discovery refresh fingerprints of existing
-  `Manual` rows when the file changed — not done yet.
+- **Mid-copy fingerprints (fixed in worker 1.6).** A file being copied onto the
+  share has a *current* mtime, so a scan could hash it half-written; the row then
+  kept that partial SHA-256 forever and every Forge pass failed with "source file
+  on the NAS does not match the SHA-256 recorded in ERP". Two changes:
+  1. `DISCOVERY_MIN_AGE_SECONDS = 30` — files with a very recent mtime are
+     skipped as still-in-flight and picked up on a later scan, once the copy has
+     finished and the source mtime has been restored.
+  2. `refresh_manual_fingerprints()` — existing `Manual` rows are re-read when
+     size or mtime changed, and `sha256` / `size` / `uploaded_on` are corrected
+     in ERP. Rows whose size **and** mtime both still match are trusted without
+     re-reading (deliberate trade-off: no re-hashing every file every scan).
+     `Received` rows are never rewritten by a scan, and a missing file never
+     deletes a row.
+  Rows broken *before* 1.6 can be repaired once with
+  `scripts/fix_stale_manual_hash.py` (dry run first): it re-reads the real file
+  and rewrites `sha256` / `size` / `uploaded_on` on that one row. Nothing on the
+  NAS is modified.
 
 ## 9. Sidecar parameter ticket (worker 1.1)
 

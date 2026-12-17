@@ -77,8 +77,8 @@ from folder_rule import (
     safe_root,
 )
 
-WORKER_VERSION = "1.5"
-USER_AGENT = "GravureWorker/1.5 (+https://kreativgravures.com)"
+WORKER_VERSION = "1.6"
+USER_AGENT = "GravureWorker/1.6 (+https://kreativgravures.com)"
 
 PENDING_STATES = ("Draft", "Folders Requested")
 FOLDER_ACTION = "Create Folders"
@@ -112,6 +112,12 @@ SUPERSEDED_STATE = "Superseded"
 NOTE_MAX = 300
 # temp files written by write_over_file(); never reported as Manual rows
 TEMP_MARKER = ".part-"
+# A file still being copied onto the share has a current mtime. Skipping very
+# recent files stops the scanner hashing a half-written file: a 40 MB copy over
+# SMB easily outlasts one scan interval, and the hash recorded mid-copy then
+# fails every later Forge pass with a SHA-256 mismatch. Once the copy finishes
+# the source mtime is restored, so the next scan picks the file up complete.
+DISCOVERY_MIN_AGE_SECONDS = 30
 DEFAULT_SCAN_INTERVAL = 60
 MANUAL_NOTE = ("Found on NAS (not uploaded through ERP). Time shown is the "
                "file's modified time; uploader unknown.")
@@ -410,6 +416,9 @@ def scan_folder_for_manual_files(folder: Path, existing_files: list, root: Path)
                 continue
             try:
                 st = entry.stat()
+                if time.time() - st.st_mtime < DISCOVERY_MIN_AGE_SECONDS:
+                    # still being written - come back on a later scan
+                    continue
                 sha = sha256_file(entry)
             except OSError as exc:
                 log(f"  WARN  cannot read {entry}: {exc}")
@@ -435,6 +444,77 @@ def scan_folder_for_manual_files(folder: Path, existing_files: list, root: Path)
             known_paths.add(_norm_path(entry))
             known_sha.add(sha.lower())
     return rows
+
+
+def refresh_manual_fingerprints(folder: Path, existing_files: list, root: Path) -> list:
+    """Re-read Manual rows whose NAS file changed since the row was written.
+
+    Discovery used to only ADD rows, so a file hashed mid-copy kept that partial
+    fingerprint forever and every Forge pass failed with a SHA-256 mismatch.
+    This refreshes sha256 / size / uploaded_on on the rows that need it.
+
+    Cheap: it stats first and only hashes when size or mtime differs. A row
+    whose size AND mtime both still match is trusted without re-reading the
+    file, so a same-size, same-mtime content change is NOT detected - that is
+    the deliberate trade-off for not re-hashing every file on every scan. The
+    failure this fixes (a file hashed mid-copy) always changes the mtime, so it
+    is always caught.
+
+    Only state='Manual' rows are eligible - an ERP upload (Received) is verified
+    at upload time and is never rewritten by a scan. A file that has disappeared
+    leaves its row alone; a scan never deletes a row.
+    """
+    folder = assert_inside(Path(folder), root)
+    updates = []
+    for row in existing_files or []:
+        if str(row.get("state") or "") != MANUAL_STATE:
+            continue
+        raw_path = str(row.get("full_path") or "").strip()
+        if not raw_path:
+            continue
+        try:
+            path = assert_inside(Path(raw_path), root)
+            st = path.stat()
+        except (RuleError, OSError):
+            continue
+        mtime = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+        recorded_sha = str(row.get("sha256") or "").strip().lower()
+        if (recorded_sha
+                and str(row.get("size") or "") == str(st.st_size)
+                and str(row.get("uploaded_on") or "") == mtime):
+            continue  # size + mtime unchanged: no need to read the file
+        try:
+            sha = sha256_file(path)
+        except OSError:
+            continue
+        if (sha.lower() == recorded_sha
+                and str(row.get("size") or "") == str(st.st_size)
+                and str(row.get("uploaded_on") or "") == mtime):
+            continue
+        updates.append({
+            "name": row.get("name"),
+            "filename": row.get("filename"),
+            "sha256": sha,
+            "size": str(st.st_size),
+            "uploaded_on": mtime,
+        })
+    return updates
+
+
+def _merge_refreshed(files: list, refreshed: list) -> list:
+    """Apply fingerprint refreshes onto the existing Files rows (new list)."""
+    by_name = {r.get("name"): r for r in refreshed}
+    out = []
+    for row in files:
+        patch = by_name.get(row.get("name"))
+        if not patch:
+            out.append(row)
+            continue
+        merged = dict(row)
+        for key in ("sha256", "size", "uploaded_on"):
+            merged[key] = patch[key]
+        out.append(merged)
+    return out
 
 
 
@@ -782,6 +862,7 @@ class Worker:
             files = list(doc.get("files") or [])
             try:
                 new_rows = scan_folder_for_manual_files(Path(folder), files, self.root)
+                refreshed = refresh_manual_fingerprints(Path(folder), files, self.root)
             except (RuleError, OSError) as exc:
                 log(f"  WARN  discovery {name}: {exc}")
                 continue
@@ -795,14 +876,21 @@ class Worker:
             if self.dry_run:
                 for r in new_rows:
                     log(f"  WOULD add Manual row {r['subfolder']}/{r['filename']} to {name}")
+                for r in refreshed:
+                    log(f"  WOULD refresh fingerprint of {r.get('filename')} on {name}")
                 if requested:
                     log(f"  WOULD clear scan_requested on {name}")
                 continue
 
-            if new_rows or requested:
+            if refreshed:
+                for r in refreshed:
+                    log(f"  HASH  {name}: refreshed fingerprint of {r.get('filename')} "
+                        f"(sha {str(r.get('sha256'))[:12]})")
+
+            if new_rows or refreshed or requested:
                 payload = {}
-                if new_rows:
-                    payload["files"] = files + new_rows
+                if new_rows or refreshed:
+                    payload["files"] = _merge_refreshed(files, refreshed) + new_rows
                 if requested:
                     payload["scan_requested"] = 0
                 try:

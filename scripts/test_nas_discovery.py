@@ -5,8 +5,11 @@ Run:  py scripts/test_nas_discovery.py
 """
 
 import hashlib
+import os
 import sys
 import tempfile
+import time
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -49,6 +52,14 @@ def main():
         (jpg / "d.tif").write_bytes(b"FFF")         # JPG folder
         (cust / "pending.pdf").write_bytes(b"EEE")  # in-flight upload
         (cust / ".x.pdf.part-deadbeef").write_bytes(b"Z")  # leftover temp file
+
+        # Discovery ignores files whose mtime is very recent (still being
+        # copied). Age the fixtures so they count as settled.
+        settled = time.time() - 3600
+        for f in (cust / "a.pdf", cust / "copy.pdf", cust / "new.jpg", krea / "b.ai",
+                  art / "c.pdf", jpg / "d.tif", cust / "pending.pdf",
+                  cust / ".x.pdf.part-deadbeef"):
+            os.utime(f, (settled, settled))
 
         existing = [
             {"filename": "a.pdf", "state": "Received",
@@ -175,6 +186,67 @@ def main():
         w2 = gw.Worker(fake2, root)
         w2.discover_manual_files()
         check("no workflow action from Prepress", fake2.actions == [], str(fake2.actions))
+
+        print("\n= 7. A file still being copied is skipped until it settles")
+        inflight = krea / "inflight.pdf"
+        inflight.write_bytes(b"INFLIGHT")
+        rows_now = gw.scan_folder_for_manual_files(job, existing2, root)
+        check("fresh mtime file skipped", "inflight.pdf" not in {r["filename"] for r in rows_now})
+        old = time.time() - 3600
+        os.utime(inflight, (old, old))
+        rows_settled = gw.scan_folder_for_manual_files(job, existing2, root)
+        check("settled file picked up", "inflight.pdf" in {r["filename"] for r in rows_settled})
+
+        print("\n= 8. Manual fingerprints are refreshed when the file changed")
+        settled_sha = sha(b"INFLIGHT")
+        mtime = datetime.fromtimestamp(inflight.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+        good_row = {"name": "r_good", "filename": "inflight.pdf", "state": "Manual",
+                    "full_path": str(inflight), "sha256": settled_sha,
+                    "size": str(inflight.stat().st_size), "uploaded_on": mtime}
+        # A mid-copy scan leaves size matching but mtime = the scan time, which
+        # is exactly what makes the refresh trigger.
+        stale_row = dict(good_row, name="r_stale", sha256="0" * 64,
+                         uploaded_on="2026-12-17 11:00:41")
+        received_row = dict(good_row, name="r_received", state="Received", sha256="0" * 64)
+        missing_row = dict(good_row, name="r_missing", full_path=str(krea / "gone.pdf"))
+        # Same size AND same mtime -> trusted without re-reading (documented
+        # trade-off, keeps the scanner from hashing every file every minute).
+        trusted_row = dict(good_row, name="r_trusted", sha256="0" * 64)
+        rows_in = [good_row, stale_row, received_row, missing_row, trusted_row]
+        updates = gw.refresh_manual_fingerprints(job, rows_in, root)
+        names = {u["name"] for u in updates}
+        check("stale Manual row refreshed", "r_stale" in names, str(names))
+        check("correct row untouched", "r_good" not in names)
+        check("Received row never rewritten", "r_received" not in names)
+        check("missing file left alone", "r_missing" not in names)
+        check("matching size+mtime is trusted without re-read", "r_trusted" not in names)
+        if "r_stale" in names:
+            upd = next(u for u in updates if u["name"] == "r_stale")
+            check("refresh has the real hash", upd["sha256"] == settled_sha)
+            check("refresh has the real mtime", upd["uploaded_on"] == mtime)
+        merged = gw._merge_refreshed(rows_in, updates)
+        stale_after = next(r for r in merged if r["name"] == "r_stale")
+        check("merge replaces the hash", stale_after["sha256"] == settled_sha)
+        check("merge keeps other fields", stale_after["filename"] == "inflight.pdf")
+
+        print("\n= 9. discover_manual_files writes the refreshed hash to ERP")
+        stale_for_erp = {"name": "row_stale", "filename": "inflight.pdf", "state": "Manual",
+                         "full_path": str(inflight), "sha256": "0" * 64,
+                         "size": "1", "uploaded_on": "2026-01-01 00:00:00"}
+        fake3 = FakeErp(
+            jobs=[{"name": "JOB", "job_folder": str(job), "scan_requested": 0}],
+            docs={"JOB": {"name": "JOB", "files": [stale_for_erp], "scan_requested": 0,
+                          "workflow_state": "Files Received", "stages": []}},
+        )
+        w3 = gw.Worker(fake3, root)
+        w3.discover_manual_files()
+        payloads = [u[2] for u in fake3.updates if "files" in u[2]]
+        check("files update written for the refresh", len(payloads) >= 1,
+              str(len(fake3.updates)))
+        if payloads:
+            row_after = next(r for r in payloads[-1]["files"] if r["name"] == "row_stale")
+            check("ERP got the real hash", row_after["sha256"] == settled_sha)
+        check("no workflow action for an already-received job", fake3.actions == [])
 
     print(f"\n{'ALL PASSED' if not fail else str(fail) + ' FAILED'}")
     return 1 if fail else 0
