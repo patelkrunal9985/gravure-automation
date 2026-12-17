@@ -329,15 +329,23 @@ started `swft/FORGE Process`, the station wrote
 `Customer Files`, the worker created the Files row and marked the pass `Done`.
 The source file stayed byte-identical.
 
+The real artwork (42 MB, `aloo lelo kanda lelo.pdf`) was run through the same
+chain by hand: intake, workflow, prepress and delivery took 11 seconds and the
+result was a 44 MB PDF. The source file was not touched.
+
 Two findings from that run:
 
 - the artwork does not have the aspect ratio of the design repeat (scaled
-  height 247.52 mm against the 108.60 mm the order asks for) and carries no
+  height 133.33 mm against the 108.60 mm the order asks for) and carries no
   bleed. The prepress reported both as warnings; it did not distort the file.
   An operator or engineer has to decide what the right repeat is.
 - the container still ran the older worker build, so the worker did not write
   the job spec (the bridge did) and did not add the `Forge · Process` stage row
   to the job. Restarting the container in Container Station fixes both.
+- the Files row of the result was lost once, because the NAS discovery worker
+  wrote the job from an older read at the same moment. Both workers now read
+  the job again before they write it, so a row that the other worker added in
+  the meantime survives.
 
 ## 7. Offline tests
 

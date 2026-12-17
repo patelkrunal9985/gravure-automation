@@ -245,7 +245,11 @@ own `Save` call, so the server stores exactly the bytes that were reviewed:
 | `ae\bg_ticket.py` | Small helper around the ticket server protocol. |
 
 The launcher builds the `file://` URL by hand: `BG_TURL.LocalToBG_TURL` is not
-available in this client library (`UnsatisfiedLinkError`).
+available in this client library (`UnsatisfiedLinkError`). The path in that URL
+is percent encoded (UTF-8, the drive letter colon included). Without the
+encoding a file name with a space — `aloo lelo kanda lelo.pdf` for example —
+makes the URL parser fail with `FromHex:illegal char` and no task is created
+at all.
 
 ### Testing it without the worker
 
