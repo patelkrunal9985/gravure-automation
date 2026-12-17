@@ -462,8 +462,14 @@ demand (dry run by default) if you need to inspect one without re-queueing.
 
 ## 10. Open items before live use
 
-- Restart the Forge worker container so the new build (job spec + `Forge ·
-  Process` stage row) is in use, and switch the bridge's ERPNext fallback off.
+- ~~Restart the Forge worker container so the new build (job spec + `Forge ·
+  Process` stage row) is in use, and switch the bridge's ERPNext fallback
+  off.~~ Done on 2026-12-17: the container runs build 1.1
+  (`forge_worker_version = 1.1`) and the fallback is off. Pass
+  `FP-2026-0003034` proved the normal path: the worker staged the file with
+  its own `<pass id>.job.json` and `<pass id>__ticket.xml`, the bridge used
+  them without asking ERPNext, and the job got the `Forge · Process` stage row
+  with state `DONE`.
 - The real trap distances in `station/profiles.json` (still `REPLACE`).
 - A CDR converter, or a written rule that CDR files are refused.
 - The artwork of the test job does not match the repeat of the order: decide

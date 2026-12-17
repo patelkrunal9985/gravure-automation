@@ -134,8 +134,12 @@ worker uses. The credentials are read at run time from the worker's own file
 on the NAS (`\\192.168.31.15\container\gravure-worker\worker.env`) and are
 never copied onto this box, logged or committed.
 
-Switch the fallback off as soon as the worker writes the spec again. It is a
-safety net, not the intended path.
+**The fallback is off since 2026-12-17.** The container runs worker build 1.1,
+which writes the job spec and the parameter ticket itself; the bridge now only
+picks up a staged file when the worker's own spec is there, so nothing is
+guessed. The fallback is a safety net for an older build, not the intended
+path: switch it on only if the container is rolled back to a build older than
+1.1.
 
 ## The job spec
 

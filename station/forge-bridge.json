@@ -22,8 +22,8 @@
   "keep_local_files": false,
   "http_port": 8789,
   "erp_fallback": {
-    "enabled": true,
-    "note": "Fallback only. While the Forge worker container still runs an older build it stages the file without the job spec. The bridge then reads the job from ERPNext itself (read only, GET requests) and builds the same spec. The credentials are read at run time from the worker's own file on the NAS and are never copied onto this box. Switch this off as soon as the worker writes the spec again.",
+    "enabled": false,
+    "note": "Fallback only. While the Forge worker container still runs an older build it stages the file without the job spec. The bridge then reads the job from ERPNext itself (read only, GET requests) and builds the same spec. The credentials are read at run time from the worker's own file on the NAS and are never copied onto this box. Switch this on only when the worker runs a build older than 1.1; with worker 1.1 the spec is written by the worker and the bridge waits for it.",
     "site": "https://krunal.kreativgravures.com",
     "credentials_file": "\\\\192.168.31.15\\container\\gravure-worker\\worker.env",
     "grace_seconds": 45
