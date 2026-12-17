@@ -188,10 +188,50 @@ the station.
 
 5. Checks the bleed the source actually carries and the effective resolution
    of every embedded raster after the scaling, and reports both.
-6. Writes the output PDF and a JSON report with every number that was used.
+6. Checks the line widths and the text sizes against the engraving stylus, and
+   reports what the Ohio GT cannot hold (see below).
+7. Embeds the output intent of the print condition and the PDF/X-4
+   identification, writes the output PDF and a JSON report with every number
+   that was used.
 
 Nothing is ever written over: if the outbox already holds a file with the
 same name but different content, the pass fails instead.
+
+### The parameters (Ohio GT Vision 3, 120 micron stylus)
+
+The profile in `profiles.json` carries the values for the **Ohio GT Vision 3
+electronic engraving head** with a **120 micron stylus**. They are the
+industry defaults for gravure; the ones that really belong to the press or to
+the cylinder maker are marked in the file and are only reported.
+
+| Parameter | Value | Why |
+|---|---|---|
+| bleed | 3.0 mm (paper), 5.0 mm (film) | 0.125 in is the standard bleed; film and wide repeats get more because the web stretches |
+| safety margin | 3.0 mm | on the Ohio GT this is the overcut room for the doctor blade, which wipes a narrow band off the cylinder |
+| trap | 0.10 mm (paper), 0.15 mm (film) | gravure registers to about 0.05 mm between cylinders, so the trap only has to cover the register; film moves a little more, white is knocked out instead of trapped |
+| minimum line | 0.12 mm | the width of the engraving stylus: a thinner line cannot hold ink |
+| minimum text | 8 pt | a normal stem is about 10 % of the size, so 8 pt gives a stem of 0.28 mm, well above the stylus |
+| screen | 150 lpi (about 59 lines/cm) | the standard screen of the Vision 3; the screen and the dot gain are handled at the RIP, so the artwork stays continuous tone |
+| total ink | 300 % (paper), 280 % (film) | belongs to the press and the ink; reported, never corrected |
+| rasters | 200 dpi minimum, 300 dpi preferred | at 150 lpi the screen cannot hold more detail than that |
+| separations | C, M, Y, K | the standard order |
+| output | PDF/X-4 with an embedded output intent | what the ArtiosCAD based cylinder maker expects; the default ICC is PSO Coated v3 (FOGRA51) from the Esko colour management data and has to be replaced by the shop's own characterised profile |
+
+The file is **continuous tone**: the engraving head does the screening, so the
+prepress never halves the artwork itself.
+
+What the prepress can measure and report:
+
+- the repeat against the order (design width, design height, repeats, steps,
+  cylinder diameter) — a disagreement is reported, never corrected;
+- the bleed the source really carries after the scaling;
+- the effective resolution of every raster;
+- every line width and every solid feature against the stylus;
+- every text size against the minimum.
+
+What it cannot measure without a rasteriser (not installed on the station):
+the total ink coverage, the dot gain, the overprint and the registration of
+the separations. Those are checked in the RIP or by the cylinder maker.
 
 ### Big artwork (up to a gigabyte)
 
@@ -311,21 +351,34 @@ or, on failure:
 
 ## CDR input
 
-There is no CDR converter on this box yet. A CDR is refused with a clear
-message instead of being guessed at. When a converter is proven, put it in
-`cdr_converter` and nothing else has to change.
+**The shop works with PDF only.** A CDR is refused with a clear message
+instead of being guessed at, and the production file is the PDF.
+
+For the record, if a CDR ever has to be accepted: the CorelDRAW files in
+circulation are version 22 to 27, and only CorelDRAW itself reads those
+reliably. The modern CDR format is proprietary and undocumented, the free
+reader (libcdr in LibreOffice) only covers the old versions and distorts the
+artwork, and the ArtiosCAD 22.07 that is installed here is from 2019 and
+predates those versions. Writing a converter for it is not realistic for
+production. If it is ever needed, CorelDRAW is driven through its COM
+interface from the station script and exports the PDF; the station already has
+the `cdr_converter` slot for that.
 
 ## What is still open
 
-- The trap distance in `profiles.json` is still `REPLACE`. The prepress does
-  not trap; the separation step does, and it needs the real shop value.
+- The trap distance is now an industry default (0.10 mm paper, 0.15 mm film)
+  and is reported, but the cylinder maker's own value has to replace it in
+  `profiles.json`. The prepress does not trap; the separation step does, and
+  it needs the real shop value.
+- The output intent is PSO Coated v3 (FOGRA51). The shop's own
+  characterised profile (the one the Ohio GT Vision 3 is set up with) has to
+  replace it in `profiles.json`.
 - The separation order `C, M, Y, K` is carried in the profile and reported in
   the prepress report. Applying it to the PDF is a separate workflow step
   (`Optimize PDF Separations (Classic)`) that is added after the first pass
   has been verified by hand.
+- The total ink coverage, the dot gain, the overprint and the registration of
+  the separations are not measured: that needs a rasteriser, which is not on
+  the station.
 - The artwork found in the test job does not have the aspect ratio of the
   design repeat. The prepress reports that instead of distorting the file.
-- The Forge worker container still runs an older build, so the worker does
-  not write the job spec and does not add the `Forge · Process` stage row to
-  the job. Both are in the new build in `worker\gravure_forge.py`; restarting
-  the container in Container Station picks it up.

@@ -47,8 +47,12 @@ def make_pdf(path: Path, width_mm: float = 210.0, height_mm: float = 178.5,
 
 
 def make_pdf_with_bleed(path: Path, width_mm: float = 210.0,
-                         height_mm: float = 178.5, bleed_mm: float = 2.0) -> None:
-    """A one page PDF whose media box is larger than its trim box."""
+                         height_mm: float = 178.5, bleed_mm: float = 7.0) -> None:
+    """A one page PDF whose media box is larger than its trim box.
+
+    The default bleed is 7 mm so that the artwork still carries 5 mm after
+    it is scaled down to the repeat the order asks for.
+    """
     from pypdf import PdfWriter
     from pypdf.generic import RectangleObject
 
@@ -63,6 +67,41 @@ def make_pdf_with_bleed(path: Path, width_mm: float = 210.0,
                                     (bleed_mm + height_mm) * MM_TO_PT))
     page.bleedbox = RectangleObject((0, 0, (width_mm + 2 * bleed_mm) * MM_TO_PT,
                                      (height_mm + 2 * bleed_mm) * MM_TO_PT))
+    with path.open("wb") as handle:
+        writer.write(handle)
+
+
+def make_pdf_with_thin_lines(path: Path, width_mm: float = 210.0,
+                             height_mm: float = 178.5) -> None:
+    """A one page PDF with a hairline, a thin rule and a small text run."""
+    from pypdf import PdfWriter
+    from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject,
+                                NameObject)
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=width_mm * MM_TO_PT, height=height_mm * MM_TO_PT)
+    page = writer.pages[0]
+
+    fonts = DictionaryObject({
+        NameObject("/F1"): writer._add_object(DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        })),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({NameObject("/Font"): fonts})
+
+    content = DecodedStreamObject()
+    # 0.2 pt hairline, a 0.5 pt rule, a 1.5 pt filled bar and 6 pt text
+    content.set_data(
+        b"0.2 w 10 10 m 200 10 l S\n"
+        b"0.5 w 10 20 m 200 20 l S\n"
+        b"1 0 0 RG 10 30 100 1.5 re f\n"
+        b"BT /F1 6 Tf 10 50 Td (small) Tj ET\n"
+        b"BT /F1 24 Tf 10 70 Td (large) Tj ET\n"
+    )
+    page[NameObject("/Contents")] = ArrayObject([writer._add_object(content)])
+
     with path.open("wb") as handle:
         writer.write(handle)
 
@@ -240,8 +279,10 @@ class TestPrepressCore(StationTestBase):
         box = pdf.pages[0]
         self.assertAlmostEqual(float(box.trimbox.width) / MM_TO_PT, 175.0, places=2)
         self.assertAlmostEqual(float(box.trimbox.height) / MM_TO_PT, 148.75, places=2)
-        self.assertAlmostEqual(float(box.bleedbox.width) / MM_TO_PT, 176.0, places=2)
-        self.assertAlmostEqual(float(box.mediabox.width) / MM_TO_PT, 186.0, places=2)
+        # the job is on Polyester, so the film profile applies: 5 mm bleed and
+        # a 3 mm safety margin outside it
+        self.assertAlmostEqual(float(box.bleedbox.width) / MM_TO_PT, 185.0, places=2)
+        self.assertAlmostEqual(float(box.mediabox.width) / MM_TO_PT, 191.0, places=2)
 
     def test_profile_is_resolved_from_the_job(self):
         spec = self.write_spec()
@@ -358,6 +399,70 @@ class TestPrepressCore(StationTestBase):
         self.assertFalse(out.exists())
         self.assertTrue(any("the profile allows" in e for e in result.errors),
                         result.errors)
+
+    def test_a_line_thinner_than_the_stylus_is_reported(self):
+        # The Ohio GT engraves with a 120 micron stylus: a line thinner than
+        # that holds no ink and has to be reported.
+        module = load_prepress_module()
+        source = self.tmp / "thin.pdf"
+        make_pdf_with_thin_lines(source)
+
+        profile = {
+            "bleed_mm": 0.0,
+            "safety_margin_mm": 0.0,
+            "design_box_source": "trim",
+            "min_stroke_mm": 0.12,
+            "min_text_pt": 8.0,
+        }
+        out = self.tmp / "out.pdf"
+        result = module.prepress(source, out, self.job_spec(), profile)
+        self.assertTrue(result.ok, result.errors)
+        strokes = result.pages[0]["strokes"]
+        self.assertGreater(strokes["count"], 0)
+        self.assertGreater(strokes["below_limit"], 0)
+        self.assertTrue(any("engraving stylus" in w for w in result.warnings),
+                        result.warnings)
+        # the 6 pt text is reported as well, the 24 pt text is not
+        text = result.pages[0]["text"]
+        self.assertEqual(text["below_limit"], 1)
+        self.assertTrue(any("smaller than 8 pt" in w for w in result.warnings),
+                        result.warnings)
+
+    def test_the_output_carries_the_output_intent(self):
+        # The cylinder maker needs the profile of the print condition in the
+        # file, and the PDF/X-4 identification.
+        from pypdf import PdfReader
+
+        module = load_prepress_module()
+        source = self.tmp / "oi.pdf"
+        make_pdf_with_content(source, b"1 0 0 1 10 20 cm\n0 0 100 100 re\nf\n")
+
+        icc = self.tmp / "test.icc"
+        icc.write_bytes(b"\x00\x00\x02\x0c" + b"fake icc profile")
+        profile = {
+            "bleed_mm": 0.0,
+            "safety_margin_mm": 0.0,
+            "design_box_source": "trim",
+            "output_intent": {"name": "Test Profile", "icc_path": str(icc)},
+        }
+        out = self.tmp / "out.pdf"
+        result = module.prepress(source, out, self.job_spec(), profile)
+        self.assertTrue(result.ok, result.errors)
+        self.assertTrue(result.output_intent.get("embedded"))
+
+        pdf = PdfReader(str(out))
+        intents = pdf.root_object.get("/OutputIntents")
+        self.assertIsNotNone(intents)
+        intent = intents[0].get_object()
+        self.assertEqual(str(intent.get("/S")), "/GTS_PDFX")
+        self.assertEqual(str(intent.get("/OutputConditionIdentifier")), "Test Profile")
+        profile_stream = intent["/DestOutputProfile"].get_object()
+        self.assertIn(b"fake icc profile", profile_stream.get_data())
+        # the PDF/X-4 identification is in the metadata
+        metadata = pdf.root_object.get("/Metadata")
+        self.assertIsNotNone(metadata)
+        xmp = metadata.get_object().get_data().decode("utf-8", "replace")
+        self.assertIn("PDF/X-4", xmp)
 
 
 class TestStationScript(StationTestBase):

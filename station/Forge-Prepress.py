@@ -30,6 +30,7 @@ import math
 import re
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -333,24 +334,117 @@ def _apply_page_transform(
     ])
 
 
-def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
-    """Native and effective DPI of every image placed on the page.
+def _pdfx_xmp(output_intent_name: str, title: str) -> str:
+    """The XMP packet that identifies the file as PDF/X-4."""
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return (
+        '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Forge prepress">\n'
+        ' <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n'
+        '  <rdf:Description rdf:about=""\n'
+        '    xmlns:pdfxid="http://www.npes.org/pdfx/ns/id/"\n'
+        '    xmlns:dc="http://purl.org/dc/elements/1.1/"\n'
+        '    xmlns:xmp="http://ns.adobe.com/xap/1.0/"\n'
+        '    xmlns:pdf="http://ns.adobe.com/pdf/1.3/">\n'
+        '   <pdfxid:GTS_PDFXVersion>PDF/X-4</pdfxid:GTS_PDFXVersion>\n'
+        '   <pdfxid:GTS_PDFXConformance>PDF/X-4</pdfxid:GTS_PDFXConformance>\n'
+        '   <pdfxid:GTS_PDFXCreator>Forge prepress</pdfxid:GTS_PDFXCreator>\n'
+        '   <dc:format>application/pdf</dc:format>\n'
+        f'   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">{title}</rdf:li></rdf:Alt></dc:title>\n'
+        '   <xmp:CreatorTool>Forge prepress</xmp:CreatorTool>\n'
+        '   <xmp:CreateDate>' + stamp + '</xmp:CreateDate>\n'
+        '   <xmp:ModifyDate>' + stamp + '</xmp:ModifyDate>\n'
+        f'   <pdf:Producer>Forge prepress ({output_intent_name})</pdf:Producer>\n'
+        '  </rdf:Description>\n'
+        ' </rdf:RDF>\n'
+        '</x:xmpmeta>\n'
+        '<?xpacket end="w"?>\n'
+    )
 
-    The content stream is walked once; the CTM at the moment of each `Do` on
-    an image XObject gives the placement size, so the effective resolution
-    after our own scaling can be reported honestly. Form XObjects are opened
-    and walked as well, because Illustrator artwork keeps its images there.
+
+def _apply_output_intent(writer: Any, profile: dict[str, Any], title: str) -> dict[str, Any]:
+    """Embeds the output intent (the ICC of the print condition).
+
+    The cylinder maker works on a characterised press, so the file has to
+    carry the profile of that press. The default is the FOGRA51 coated
+    profile that ships with the Esko colour management data; the shop's own
+    profile replaces it in the profile file.
+    """
+    intent = profile.get("output_intent") or {}
+    if not isinstance(intent, dict):
+        return {}
+    name = str(intent.get("name") or "")
+    icc_path = str(intent.get("icc_path") or "")
+    if not name or not icc_path:
+        return {}
+    path = Path(icc_path)
+    if not path.is_file():
+        return {"name": name, "embedded": False,
+                "reason": f"the ICC file is not there: {icc_path}"}
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        return {"name": name, "embedded": False, "reason": str(exc)}
+
+    from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject,
+                                NameObject, NumberObject, TextStringObject)
+
+    icc = DecodedStreamObject()
+    icc.set_data(data)
+    icc[NameObject("/N")] = NumberObject(4)
+    profile_ref = writer._add_object(icc)
+
+    output_intent = DictionaryObject({
+        NameObject("/Type"): NameObject("/OutputIntent"),
+        NameObject("/S"): NameObject("/GTS_PDFX"),
+        NameObject("/OutputConditionIdentifier"): TextStringObject(name),
+        NameObject("/OutputCondition"): TextStringObject(name),
+        NameObject("/Info"): TextStringObject(name),
+        NameObject("/RegistryName"): TextStringObject("http://www.color.org"),
+        NameObject("/DestOutputProfile"): profile_ref,
+    })
+    writer.root_object[NameObject("/OutputIntents")] = ArrayObject(
+        [writer._add_object(output_intent)])
+
+    metadata = DecodedStreamObject()
+    metadata.set_data(_pdfx_xmp(name, title).encode("utf-8"))
+    metadata[NameObject("/Type")] = NameObject("/Metadata")
+    metadata[NameObject("/Subtype")] = NameObject("/XML")
+    writer.root_object[NameObject("/Metadata")] = writer._add_object(metadata)
+
+    return {"name": name, "embedded": True, "icc_path": icc_path,
+            "icc_bytes": len(data), "standard": "PDF/X-4"}
+
+
+def analyse_page(page: Any, page_scale: float, min_stroke_mm: float = 0.0,
+                 min_text_pt: float = 0.0) -> dict[str, Any]:
+    """What the content of a page says about the printing.
+
+    The content stream is walked once:
+
+    * every image XObject is measured, so the effective resolution after our
+      own scaling can be reported honestly. Form XObjects are opened and
+      walked as well, because Illustrator artwork keeps its images there;
+    * every stroke and every filled rectangle is measured, so a line that is
+      thinner than the engraving stylus can be reported;
+    * every text size is measured, so small type can be reported.
 
     A file whose content stream is too big to parse is not skipped: the image
     XObjects are then collected from the resource dictionaries, which gives an
-    approximate placement but still shows the resolution of the artwork.
+    approximate placement but still shows the resolution of the artwork. The
+    stroke and text measurements are then not possible and are reported as
+    "not checked".
     """
-    out: list[dict[str, Any]] = []
+    images: list[dict[str, Any]] = []
+    strokes = {"count": 0, "min_mm": None, "below_limit": 0, "hairlines": 0}
+    text = {"count": 0, "min_pt": None, "below_limit": 0}
+    checked = True
+
     try:
         resources = page.get("/Resources")
         resources = resources.get_object() if resources is not None else {}
     except Exception:
-        return out
+        return {"images": images, "strokes": strokes, "text": text, "checked": False}
 
     def xobjects_of(res: Any) -> dict[str, Any]:
         try:
@@ -379,7 +473,7 @@ def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
         }
         if approximate:
             entry["placement_approximated"] = True
-        out.append(entry)
+        images.append(entry)
 
     def scan_resources(res: Any, depth: int, seen: set[int], label: str) -> None:
         """Collect the images from the resource dictionaries.
@@ -408,6 +502,35 @@ def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
                 form_res = form_res.get_object() if form_res is not None else res
                 scan_resources(form_res, depth + 1, seen | {marker}, f"{label}{name}/")
 
+    def ctm_scale(matrix: tuple[float, ...]) -> float:
+        """The uniform scale of a transformation matrix."""
+        try:
+            a, b, c, d = matrix[0], matrix[1], matrix[2], matrix[3]
+            determinant = abs(a * d - b * c)
+            return math.sqrt(determinant) if determinant > 0 else 1.0
+        except Exception:
+            return 1.0
+
+    def note_stroke(width_pt: float, scale: float, hairline: bool) -> None:
+        """Records a stroke width in the final (printed) size."""
+        width_mm = width_pt * scale * page_scale * PT_TO_MM
+        strokes["count"] += 1
+        if hairline:
+            strokes["hairlines"] += 1
+        if strokes["min_mm"] is None or width_mm < strokes["min_mm"]:
+            strokes["min_mm"] = round(width_mm, 4)
+        if min_stroke_mm > 0 and width_mm < min_stroke_mm:
+            strokes["below_limit"] += 1
+
+    def note_text(size_pt: float, scale: float) -> None:
+        """Records a text size in the final (printed) size."""
+        final_pt = size_pt * scale * page_scale
+        text["count"] += 1
+        if text["min_pt"] is None or final_pt < text["min_pt"]:
+            text["min_pt"] = round(final_pt, 2)
+        if min_text_pt > 0 and final_pt < min_text_pt:
+            text["below_limit"] += 1
+
     def walk(
         stream_obj: Any,
         res: Any,
@@ -429,6 +552,10 @@ def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
         xobjects = xobjects_of(res)
         local = ctm
         stack: list[tuple[float, ...]] = []
+        line_width = 0.0
+        pending_rect: tuple[float, float, float, float] | None = None
+        font_size = 0.0
+        text_scale = 1.0
 
         for operands, operator in operations:
             try:
@@ -438,6 +565,37 @@ def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
                     local = stack.pop() if stack else local
                 elif operator == b"cm" and len(operands) == 6:
                     local = _mat_mul(tuple(float(x) for x in operands), local)
+                elif operator == b"w" and operands:
+                    line_width = float(operands[0])
+                elif operator == b"re" and len(operands) == 4:
+                    pending_rect = tuple(float(x) for x in operands)  # type: ignore[assignment]
+                elif operator in (b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*"):
+                    # a filled path: the smallest side of a rectangle is the
+                    # smallest solid feature of the artwork
+                    if pending_rect is not None:
+                        _, _, rect_w, rect_h = pending_rect
+                        smallest = min(abs(rect_w), abs(rect_h)) * ctm_scale(local) * page_scale * PT_TO_MM
+                        strokes["count"] += 1
+                        if strokes["min_mm"] is None or smallest < strokes["min_mm"]:
+                            strokes["min_mm"] = round(smallest, 4)
+                        if min_stroke_mm > 0 and smallest < min_stroke_mm:
+                            strokes["below_limit"] += 1
+                    pending_rect = None
+                elif operator in (b"S", b"s"):
+                    note_stroke(line_width, ctm_scale(local), hairline=(line_width <= 0))
+                    pending_rect = None
+                elif operator == b"n":
+                    pending_rect = None
+                elif operator == b"BT":
+                    font_size = 0.0
+                    text_scale = 1.0
+                elif operator == b"Tf" and len(operands) >= 2:
+                    font_size = float(operands[1])
+                elif operator == b"Tm" and len(operands) == 6:
+                    text_scale = ctm_scale(tuple(float(x) for x in operands))
+                elif operator in (b"Tj", b"TJ", b"'", b'"'):
+                    if font_size > 0:
+                        note_text(font_size, ctm_scale(local) * text_scale)
                 elif operator == b"Do" and operands:
                     name = str(operands[0])
                     if not name.startswith("/"):
@@ -480,16 +638,22 @@ def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
     content_size = _content_size(page)
     if content_size is not None and content_size > CONTENT_WALK_LIMIT:
         scan_resources(resources, 0, set(), "")
-        return out
+        checked = False
+        return {"images": images, "strokes": strokes, "text": text, "checked": checked}
 
     try:
         contents = page.get_contents()
     except Exception:
         contents = None
     walk(contents, resources, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), 0, set(), "")
-    if not out:
+    if not images:
         scan_resources(resources, 0, set(), "")
-    return out
+    return {"images": images, "strokes": strokes, "text": text, "checked": checked}
+
+
+def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
+    """The images of a page with their effective resolution (see analyse_page)."""
+    return analyse_page(page, page_scale)["images"]
 
 
 # ---------------------------------------------------------------------------
@@ -502,6 +666,7 @@ class Result:
     pages: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    output_intent: dict[str, Any] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -632,8 +797,11 @@ def prepress(
                 f"{bleed_mm:.2f} mm; the area outside the trim box in the output is empty"
             )
 
-        # image resolution after the scale
-        images = image_resolutions(page, scale)
+        # image resolution, stroke width and text size after the scale
+        min_stroke_mm = mm(profile.get("min_stroke_mm")) or 0.0
+        min_text_pt = mm(profile.get("min_text_pt")) or 0.0
+        analysis = analyse_page(page, scale, min_stroke_mm, min_text_pt)
+        images = analysis["images"]
         page_info["images"] = images
         min_dpi = mm(profile.get("min_effective_dpi")) or 0.0
         if min_dpi > 0:
@@ -658,6 +826,38 @@ def prepress(
                         f"scaling is {lowest:.0f} dpi, below the {min_dpi:.0f} dpi the "
                         f"profile asks for"
                     )
+
+        # the engraving stylus: a line thinner than the stylus holds no ink
+        strokes = analysis["strokes"]
+        page_info["strokes"] = strokes
+        if min_stroke_mm > 0:
+            if not analysis["checked"]:
+                page_info["strokes_checked"] = False
+                result.warnings.append(
+                    f"page {index + 1}: the line widths could not be measured (the content "
+                    f"stream is too big to read), so the check against the {min_stroke_mm:.2f} mm "
+                    f"engraving stylus was not made"
+                )
+            else:
+                thin = strokes.get("below_limit") or 0
+                if thin:
+                    result.warnings.append(
+                        f"page {index + 1}: {thin} line(s) or solid feature(s) are thinner "
+                        f"than the {min_stroke_mm:.2f} mm engraving stylus (the thinnest is "
+                        f"{strokes.get('min_mm')} mm); they will not hold ink on the cylinder"
+                    )
+
+        # small type: the stem of a letter has to be wider than the stylus
+        text_info = analysis["text"]
+        page_info["text"] = text_info
+        if min_text_pt > 0 and analysis["checked"]:
+            small = text_info.get("below_limit") or 0
+            if small:
+                result.warnings.append(
+                    f"page {index + 1}: {small} text run(s) are smaller than "
+                    f"{min_text_pt:.0f} pt (the smallest is {text_info.get('min_pt')} pt); the "
+                    f"stem of the letters will be thinner than the {min_stroke_mm:.2f} mm stylus"
+                )
 
         if not check_only:
             # The artwork is scaled and moved with a small content stream in
@@ -721,6 +921,10 @@ def prepress(
         result.pages.append(page_info)
 
     if not check_only and result.ok:
+        # the output carries the profile of the print condition and the
+        # PDF/X-4 identification the cylinder maker expects
+        title = f"{spec.get('job') or ''} {spec.get('source_filename') or ''}".strip()
+        result.output_intent = _apply_output_intent(writer, profile, title)
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(dst.name + ".tmp")
         with tmp.open("wb") as handle:
@@ -811,6 +1015,7 @@ def main(argv: list[str]) -> int:
         "warnings": result.warnings,
         "source_warnings": list(SOURCE_WARNINGS),
         "errors": result.errors,
+        "output_intent": result.output_intent,
         "ok": result.ok,
     }
 

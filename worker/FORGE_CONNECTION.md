@@ -470,11 +470,13 @@ demand (dry run by default) if you need to inspect one without re-queueing.
   its own `<pass id>.job.json` and `<pass id>__ticket.xml`, the bridge used
   them without asking ERPNext, and the job got the `Forge · Process` stage row
   with state `DONE`.
-- The real trap distances in `station/profiles.json` (still `REPLACE`).
-- A CDR converter, or a written rule that CDR files are refused.
-- The artwork of the test job does not match the repeat of the order: decide
-  the rule (scale to the width and report, or refuse) with the shop.
-- The separation step (`Optimize PDF Separations (Classic)`) is not part of the
+- The prepress parameters are now the industry values for the **Ohio GT
+  Vision 3 with a 120 micron stylus** (bleed 3 mm, 5 mm on film, trap 0.10 mm
+  and 0.15 mm, minimum line 0.12 mm, minimum text 8 pt, 150 lpi screen, 200
+  dpi minimum, PDF/X-4 with an embedded output intent). The cylinder maker's
+  own trap value and the shop's characterised ICC still have to replace the
+  defaults in `station/profiles.json`.
+- The separations step (`Optimize PDF Separations (Classic)`) is not part of the
   workflow yet.
 - Whether to remove the separate legacy `Gravure Job.ae_ticket` / `ae_job_id`
   fields later (not part of the Forge schema script).
