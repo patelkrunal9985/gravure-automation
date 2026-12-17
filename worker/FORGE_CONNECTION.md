@@ -254,7 +254,25 @@ python scripts/test_forge_ui.py           # Files-tab client script in headless 
 browser with a small ERPNext stub (skips the browser test if no Chromium/Edge is
 installed). No ERP, NAS or station is contacted by either test.
 
-## 8. Open items before live use
+## 8. Field lengths and stale Manual fingerprints
+
+- `Forge Pass.source_path` and `output_path` are **length 300** (set live on
+  2026-12-17). Frappe's `Data` default of 140 truncated real job paths, e.g.
+  `.../SHRESAV PLASTIC PRIVTAE LIMITED/URBAN BOOM SOFT DRINKS 500ml/Kreativ Files/...`.
+  `build_forge_connection.py` carries the same length, but it only *creates*
+  DocTypes — it skips ones that already exist, so an existing site needs the
+  length changed directly on the DocType.
+- **A `Manual` row keeps the SHA-256 it was scanned with, forever.** Discovery
+  skips files already in the Files table (`known_paths`), so ⟳ Refresh Now never
+  re-hashes an existing row. If the scan caught the file mid-copy, every Forge
+  pass then fails with "source file on the NAS does not match the SHA-256
+  recorded in ERP". Repair with `scripts/fix_stale_manual_hash.py` (dry run
+  first): it re-reads the real file, rewrites `sha256` / `size` / `uploaded_on`
+  on that one row, and optionally queues a fresh pass. Nothing on the NAS is
+  modified. A proper fix is to let discovery refresh fingerprints of existing
+  `Manual` rows when the file changed — not done yet.
+
+## 9. Open items before live use
 
 - Processing station version, admin access and whether its workflow can watch
   `inbox/<action>` and write `outbox/<action>` + `<pass>.done`.

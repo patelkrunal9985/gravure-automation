@@ -338,12 +338,15 @@ Tabs: Details · Stages · Files · Parameters
 
 Decisions recorded here because they are judgement calls, not facts:
 
-1. **Marks show "not recorded in ERP", not an empty box.** All four read `0`
-   and `0` is still not confirmed to mean "not required". Each Check has
-   `depends_on = eval:doc.<field> == 1`, so a tick only appears when the stored
-   value really is `1`; otherwise a note says the value is not recorded. When
-   the plant confirms what `0` means, drop the four `*_note` HTML fields — no
-   data migration needed.
+1. **Marks show "not recorded in ERP", not an empty box.** ~~All four read `0`
+   and `0` is still not confirmed to mean "not required".~~ **Resolved
+   2026-12-17:** `custom_eye_mark`, `custom_tracker_line`, `custom_slitting_mark`,
+   `custom_sr_mark` (also `custom_monogram`, `custom__auto_tone_mark`,
+   `custom_coil_no`) are `Custom Field` rows of **fieldtype `Check`** on Sales
+   Order, so `0` = unticked = not required and `1` = ticked = required. The four
+   `*_note` HTML fields can therefore be dropped — no data migration needed.
+   Each Check has `depends_on = eval:doc.<field> == 1`, so a tick only appears
+   when the stored value really is `1`.
 2. **`ae_ticket` is read-only.** It was the only prepress-ish field anyone
    could type into, which made it a second source of truth against
    `Gravure Settings → AE ticket name`.
