@@ -1,0 +1,569 @@
+"""Forge station bridge.
+
+The Automation Engine on this box runs as the ``BGSYSTEM`` service account.
+The NAS only lets the local ``Administrator`` account into the staging share,
+so the engine service account can neither read the staged file nor write the
+result.  This bridge runs as ``Administrator`` and does the three things that
+need NAS access:
+
+1. it copies a staged file (and its job spec) from the NAS inbox into a local
+   inbox that the engine service account can read,
+2. it starts the FORGE Process workflow for that local copy,
+3. it copies the result, the report and the done / error marker back into the
+   NAS outbox, where the Forge worker picks them up.
+
+The file names and the protocol are exactly the ones the worker and the
+station script already use:
+
+    <nas inbox>/<action>/<pass id>__<source file>     staged by the worker
+    <nas inbox>/<action>/<pass id>.job.json            job spec of the pass
+    <local inbox>/<action>/...                         copy for the engine
+    <local outbox>/<action>/<pass id>__<name>.pdf      result of the station
+    <local outbox>/<action>/<pass id>.report.json      prepress report
+    <local outbox>/<action>/<pass id>.done | .error    marker
+    <nas outbox>/<action>/...                          handed to the worker
+
+Nothing is ever overwritten with different content, and the bridge only ever
+touches files it copied itself.
+
+Configuration lives in forge-bridge.json next to this file.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+SCRIPT_ROOT = Path(__file__).resolve().parent
+CONFIG_PATH = SCRIPT_ROOT / "forge-bridge.json"
+
+try:  # the same builder the Forge worker uses
+    from forge_job_spec import build_job_spec
+except ImportError:  # pragma: no cover - only when the station is incomplete
+    build_job_spec = None
+
+try:  # read-only ERPNext access, used only as a fallback
+    from forge_erp import ErpRead, ErpReadError
+except ImportError:  # pragma: no cover
+    ErpRead = None
+
+    class ErpReadError(RuntimeError):
+        pass
+
+PASS_RE = re.compile(r"^(?P<pass>[A-Za-z]{2,4}-\d{4}-\d{6,})__(?P<name>.+)$")
+ARTIFACT_RE = re.compile(r"^(?P<pass>[A-Za-z]{2,4}-\d{4}-\d{6,})")
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_config(path: Path = CONFIG_PATH) -> dict:
+    if not path.is_file():
+        raise SystemExit(f"forge bridge configuration is missing: {path}")
+    with path.open(encoding="utf-8") as handle:
+        config = json.load(handle)
+    if not config.get("enabled", True):
+        raise SystemExit("forge bridge is disabled in the configuration")
+    return config
+
+
+class Bridge:
+    def __init__(self, config: dict):
+        self.config = config
+        self.nas_inbox = Path(config["nas_inbox_root"])
+        self.nas_outbox = Path(config["nas_outbox_root"])
+        self.local_root = Path(config["local_root"])
+        self.local_inbox = self.local_root / "inbox"
+        self.local_outbox = self.local_root / "outbox"
+        self.local_jobs = self.local_root / "jobs"
+        self.state_path = Path(config.get("state_file", str(self.local_root / "bridge-state.json")))
+        self.log_path = Path(config.get("log_file", str(self.local_root / "bridge-events.jsonl")))
+        self.poll_seconds = float(config.get("poll_seconds", 10))
+        self.ae_host = str(config.get("ae_host", "127.0.0.1"))
+        self.ae_ticket = str(config.get("ae_ticket", "swft/FORGE Process"))
+        self.ae_user = str(config.get("ae_user", ""))
+        self.job_folder = str(config.get("job_folder", ""))
+        self.java = str(config.get("java", ""))
+        self.classpath = str(config.get("classpath", ""))
+        self.launcher = str(config.get("launcher", "ForgeWorkflowLauncher"))
+        self.launcher_timeout = float(config.get("launcher_timeout_seconds", 1800))
+        self.max_attempts = int(config.get("max_attempts", 3))
+        self.retry_seconds = float(config.get("retry_seconds", 60))
+        self.keep_local_files = bool(config.get("keep_local_files", False))
+        fallback = config.get("erp_fallback") or {}
+        self.erp_fallback_enabled = bool(
+            fallback.get("enabled") and build_job_spec and ErpRead
+        )
+        self.erp_site = str(fallback.get("site") or "")
+        self.erp_credentials = str(fallback.get("credentials_file") or "")
+        self.erp_grace_seconds = float(fallback.get("grace_seconds") or 45)
+        self._erp = None
+        self.state: dict = {}
+        self.running: dict = {}
+        self.lock = threading.Lock()
+        self._load_state()
+
+    # ------------------------------------------------------------------ setup
+
+    def prepare(self) -> None:
+        for folder in (self.local_inbox, self.local_outbox, self.local_jobs):
+            folder.mkdir(parents=True, exist_ok=True)
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _load_state(self) -> None:
+        if self.state_path.is_file():
+            try:
+                with self.state_path.open(encoding="utf-8") as handle:
+                    self.state = json.load(handle)
+            except (OSError, ValueError):
+                self.state = {}
+
+    def _save_state(self) -> None:
+        tmp = self.state_path.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8") as handle:
+            json.dump(self.state, handle, indent=2, sort_keys=True)
+        tmp.replace(self.state_path)
+
+    def log(self, event: str, **data) -> None:
+        record = {"timestamp": now(), "event": event}
+        record.update(data)
+        line = json.dumps(record, ensure_ascii=False)
+        try:
+            with self.log_path.open("a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+        except OSError:
+            pass
+        print(line, flush=True)
+
+    # ------------------------------------------------------------- file rules
+
+    def copy_verified(self, source: Path, target: Path) -> str:
+        """Copies source to target.
+
+        An existing target with the same content is accepted, a target with
+        different content is never overwritten.
+        """
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            if target.stat().st_size == source.stat().st_size and sha256(target) == sha256(source):
+                return "identical"
+            raise FileExistsError(
+                f"the target already holds different content: {target}"
+            )
+        tmp = target.with_name(target.name + ".part")
+        shutil.copy2(source, tmp)
+        tmp.replace(target)
+        return "copied"
+
+    def write_json(self, target: Path, payload: dict) -> str:
+        """Writes the bridge's own scratch file (a job spec it built itself).
+
+        An identical file is left alone, a different one is replaced, because
+        this file only ever belongs to the bridge.
+        """
+        text = json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True)
+        if target.is_file():
+            try:
+                if target.read_text(encoding="utf-8") == text:
+                    return "identical"
+            except OSError:
+                pass
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(target.name + ".part")
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(target)
+        return "written"
+
+    # ------------------------------------------------------- ERPNext fallback
+
+    def erp_client(self):
+        """A read-only ERPNext client, created on first use.
+
+        The credentials are read at run time from the worker's own file on the
+        NAS and are never copied onto this box, logged or committed.
+        """
+        if self._erp is None:
+            if not self.erp_credentials:
+                raise ErpReadError(
+                    "no credential file is configured for the ERPNext fallback"
+                )
+            self._erp = ErpRead.from_file(self.erp_site, self.erp_credentials)
+        return self._erp
+
+    def build_spec(self, pass_id: str, action: str, staged: Path) -> dict:
+        """Builds the job spec of a pass whose worker did not write one.
+
+        This only happens while the worker container still runs an older build.
+        The values are read from ERPNext, never guessed.
+        """
+        erp = self.erp_client()
+        doc = erp.pass_doc(pass_id)
+        if not doc:
+            raise ErpReadError(f"the Forge Pass {pass_id} does not exist in ERPNext")
+        job_name = str(doc.get("job") or "")
+        if not job_name:
+            raise ErpReadError(f"the Forge Pass {pass_id} has no job")
+        job = erp.job_doc(job_name)
+        if not job:
+            raise ErpReadError(f"the job {job_name} cannot be read from ERPNext")
+        action_row = erp.action(action) or {}
+        filename = str(doc.get("source_filename") or "")
+        if not filename and "__" in staged.name:
+            filename = staged.name.split("__", 1)[1]
+        source_sha = str(doc.get("source_sha256") or "")
+        if not source_sha:
+            source_sha = sha256(staged)
+        source_size = int(doc.get("source_size") or 0) or staged.stat().st_size
+        return build_job_spec(
+            pass_id=pass_id,
+            action_code=action,
+            action_label=str(doc.get("action_label") or action_row.get("label") or action),
+            output_suffix=str(action_row.get("output_suffix") or ""),
+            result_state=str(action_row.get("result_state") or "Converted"),
+            job=dict(job, name=job_name),
+            filename=filename,
+            sha256=source_sha,
+            size=source_size,
+            generated_on=str(doc.get("modified") or doc.get("creation") or ""),
+        )
+
+    # ----------------------------------------------------------------- intake
+
+    def staged_files(self) -> list:
+        """Every staged file in the NAS inbox that the bridge does not know."""
+        found = []
+        if not self.nas_inbox.is_dir():
+            return found
+        for action_dir in sorted(p for p in self.nas_inbox.iterdir() if p.is_dir()):
+            for item in sorted(action_dir.iterdir()):
+                if not item.is_file() or item.name.endswith(".job.json"):
+                    continue
+                match = PASS_RE.match(item.name)
+                if not match:
+                    continue
+                pass_id = match.group("pass")
+                if pass_id in self.state:
+                    continue
+                spec = action_dir / f"{pass_id}.job.json"
+                if spec.is_file():
+                    found.append((action_dir.name, pass_id, item, spec))
+                    continue
+                if not self.erp_fallback_enabled:
+                    # the worker writes the spec right after the file, so this
+                    # pass is not ready yet
+                    continue
+                try:
+                    age = time.time() - item.stat().st_mtime
+                except OSError:
+                    continue
+                if age < self.erp_grace_seconds:
+                    # give the worker time to write its own spec
+                    continue
+                found.append((action_dir.name, pass_id, item, None))
+        return found
+
+    def intake(self) -> None:
+        for action, pass_id, staged, spec in self.staged_files():
+            target_dir = self.local_inbox / action
+            target_dir.mkdir(parents=True, exist_ok=True)
+            local_file = target_dir / staged.name
+            local_spec = target_dir / f"{pass_id}.job.json"
+            try:
+                self.copy_verified(staged, local_file)
+                if spec is not None:
+                    self.copy_verified(spec, local_spec)
+                else:
+                    # the worker runs an older build and writes no spec, so the
+                    # bridge reads the job from ERPNext itself (read only)
+                    self.write_json(local_spec, self.build_spec(pass_id, action, staged))
+            except (OSError, FileExistsError, ErpReadError) as error:
+                self.log("intake-failed", pass_id=pass_id, action=action, reason=str(error))
+                try:
+                    if local_file.is_file() and not local_spec.is_file():
+                        local_file.unlink()
+                except OSError:
+                    pass
+                continue
+            self.state[pass_id] = {
+                "pass_id": pass_id,
+                "action": action,
+                "source": staged.name,
+                "state": "staged",
+                "updated": now(),
+            }
+            self.log("intake", pass_id=pass_id, action=action, file=staged.name,
+                     spec=spec.name if spec is not None else "built from ERPNext")
+            self._save_state()
+
+    # ------------------------------------------------------------------ launch
+
+    def launch(self) -> None:
+        for pass_id, record in list(self.state.items()):
+            if record.get("state") != "staged":
+                continue
+            wait_until = record.get("next_attempt")
+            if wait_until:
+                try:
+                    if datetime.now(timezone.utc) < datetime.fromisoformat(wait_until):
+                        continue
+                except ValueError:
+                    pass
+            action = record["action"]
+            local_file = self.local_inbox / action / record["source"]
+            if not local_file.is_file():
+                self.log("launch-skipped", pass_id=pass_id, reason="the local copy is gone")
+                record["state"] = "lost"
+                record["updated"] = now()
+                continue
+            command = [
+                self.java,
+                "-cp",
+                self.classpath,
+                self.launcher,
+                self.ae_host,
+                self.ae_ticket,
+                str(local_file),
+            ]
+            if self.ae_user:
+                command.append(self.ae_user)
+            if self.job_folder:
+                command.append(self.job_folder)
+            try:
+                process = subprocess.Popen(
+                    command,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+            except OSError as error:
+                self.log("launch-failed", pass_id=pass_id, reason=str(error))
+                record["state"] = "error"
+                record["reason"] = f"the workflow could not be started: {error}"
+                record["updated"] = now()
+                continue
+            self.running[pass_id] = process
+            record["state"] = "running"
+            record["started"] = now()
+            record["attempts"] = int(record.get("attempts", 0)) + 1
+            record["updated"] = now()
+            self.log("launch", pass_id=pass_id, action=action, file=record["source"])
+            self._save_state()
+
+    # ---------------------------------------------------------------- delivery
+
+    def collect_output(self, action: str, pass_id: str) -> Path | None:
+        out_dir = self.local_outbox / action
+        if not out_dir.is_dir():
+            return None
+        for marker in (out_dir / f"{pass_id}.done", out_dir / f"{pass_id}.error"):
+            if marker.is_file():
+                return marker
+        return None
+
+    def deliver(self, pass_id: str, record: dict) -> None:
+        action = record["action"]
+        out_dir = self.local_outbox / action
+        nas_dir = self.nas_outbox / action
+        marker = self.collect_output(action, pass_id)
+        if marker is None:
+            reason = (
+                "the Automation Engine task ended without a result; "
+                "the station script did not write a done or error marker"
+            )
+            attempts = int(record.get("attempts", 1))
+            if attempts < self.max_attempts:
+                # the task itself failed, the file may still be fine
+                retry_at = datetime.now(timezone.utc).timestamp() + self.retry_seconds
+                record["state"] = "staged"
+                record["reason"] = reason
+                record["next_attempt"] = datetime.fromtimestamp(
+                    retry_at, tz=timezone.utc
+                ).strftime("%Y-%m-%dT%H:%M:%SZ")
+                record["updated"] = now()
+                self.log("retry", pass_id=pass_id, attempt=attempts, reason=reason,
+                         next_attempt=record["next_attempt"])
+                self._save_state()
+                return
+            try:
+                nas_dir.mkdir(parents=True, exist_ok=True)
+                (nas_dir / f"{pass_id}.error").write_text(reason, encoding="utf-8")
+            except OSError as error:
+                self.log("error-marker-failed", pass_id=pass_id, reason=str(error))
+            record["state"] = "failed"
+            record["reason"] = reason
+            record["updated"] = now()
+            self.log("deliver-failed", pass_id=pass_id, reason=reason)
+            self._save_state()
+            self.cleanup(pass_id, record)
+            return
+
+        delivered = []
+        try:
+            nas_dir.mkdir(parents=True, exist_ok=True)
+            for item in sorted(out_dir.iterdir()):
+                if not item.is_file():
+                    continue
+                if not (item.name.startswith(f"{pass_id}__") or ARTIFACT_RE.match(item.name)
+                        and ARTIFACT_RE.match(item.name).group("pass") == pass_id):
+                    continue
+                state = self.copy_verified(item, nas_dir / item.name)
+                delivered.append({"file": item.name, "state": state})
+        except (OSError, FileExistsError) as error:
+            self.log("deliver-failed", pass_id=pass_id, reason=str(error))
+            record["state"] = "error"
+            record["reason"] = str(error)
+            record["updated"] = now()
+            self._save_state()
+            return
+
+        record["state"] = "delivered"
+        record["marker"] = marker.name
+        record["delivered"] = delivered
+        record["updated"] = now()
+        self.log("deliver", pass_id=pass_id, action=action, files=delivered, marker=marker.name)
+        self._save_state()
+        self.cleanup(pass_id, record)
+
+    def cleanup(self, pass_id: str, record: dict) -> None:
+        if self.keep_local_files:
+            return
+        action = record.get("action", "")
+        local_file = self.local_inbox / action / record.get("source", "")
+        local_spec = self.local_inbox / action / f"{pass_id}.job.json"
+        out_dir = self.local_outbox / action
+        for path in (local_file, local_spec):
+            try:
+                if path.is_file():
+                    path.unlink()
+            except OSError:
+                pass
+        try:
+            if out_dir.is_dir():
+                for item in out_dir.iterdir():
+                    if item.is_file() and (
+                        item.name.startswith(f"{pass_id}__")
+                        or (ARTIFACT_RE.match(item.name) and ARTIFACT_RE.match(item.name).group("pass") == pass_id)
+                    ):
+                        item.unlink()
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------------- poll
+
+    def poll(self) -> dict:
+        with self.lock:
+            self.intake()
+            self.launch()
+            for pass_id, process in list(self.running.items()):
+                code = process.poll()
+                if code is None:
+                    continue
+                output = ""
+                try:
+                    if process.stdout:
+                        output = process.stdout.read() or ""
+                except (OSError, ValueError):
+                    output = ""
+                task_id = ""
+                for line in output.splitlines():
+                    if line.startswith("task id"):
+                        task_id = line.split(":", 1)[1].strip()
+                record = self.state.get(pass_id, {})
+                record["task_id"] = task_id
+                record["launcher_exit"] = code
+                if output.strip():
+                    record["launcher_output"] = output.strip()[-2000:]
+                self.running.pop(pass_id, None)
+                self.deliver(pass_id, record)
+            return {
+                "staged": len(self.staged_files()),
+                "running": list(self.running),
+                "passes": len(self.state),
+            }
+
+    # ------------------------------------------------------------------- main
+
+    def serve(self) -> None:
+        port = int(self.config.get("http_port", 8789))
+        bridge = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _send(self, code: int, payload: dict) -> None:
+                body = json.dumps(payload, indent=2, default=str).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):  # noqa: N802
+                if self.path.rstrip("/") in ("/status", ""):
+                    self._send(200, {"state": bridge.state, "running": list(bridge.running)})
+                else:
+                    self._send(404, {"error": "not found"})
+
+            def do_POST(self):  # noqa: N802
+                if self.path.rstrip("/") == "/poll":
+                    self._send(200, bridge.poll())
+                else:
+                    self._send(404, {"error": "not found"})
+
+            def log_message(self, *args):  # keep the console readable
+                return
+
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        except OSError as error:
+            # The status port is the single instance guard: a second bridge
+            # would launch the same workflow twice.
+            self.log("bridge-already-running", port=port, reason=str(error))
+            raise SystemExit(0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.log("bridge-started", local_root=str(self.local_root),
+                 nas_inbox=str(self.nas_inbox), nas_outbox=str(self.nas_outbox),
+                 http_port=port)
+        while True:
+            try:
+                self.poll()
+            except Exception as error:  # keep the bridge alive
+                self.log("poll-error", reason=str(error))
+            time.sleep(self.poll_seconds)
+
+
+def main() -> int:
+    config = load_config()
+    bridge = Bridge(config)
+    bridge.prepare()
+    if "--once" in sys.argv:
+        result = bridge.poll()
+        print(json.dumps(result, indent=2, default=str))
+        return 0
+    bridge.serve()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

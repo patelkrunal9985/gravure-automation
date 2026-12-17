@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bswf:process-definition xmlns:bswf="urn:jbpm.org:jpdl-3.2"><node name="RUNSCRIPT_1"><action class="bstask"><warningpolicy>okonwarning</warningpolicy><taskname>RUNSCRIPT</taskname><resourceref>RUNSCRIPT_1</resourceref><label>FORGE - Prepare</label><extrapins><extrapin name="Inputs" enabled="0" typ="inputs" exitstate="0,1" /></extrapins></action><transition name="RUNSCRIPT_1OK/1" to="OutputCondition_2" /><transition name="RUNSCRIPT_1Warning/1" to="OutputCondition_2" /><transition name="RUNSCRIPT_1Error/1" to="errorcontinue_implicit" /></node><start-state name="InputCondition_1"><transition name="InputCondition_1OK/1" to="RUNSCRIPT_1" /></start-state><end-state name="OutputCondition_2" outctxt="OutputCondition_2" /><end-state name="errorcontinue_implicit" type="errorcontinue" outctxt="errorcontinue_implicit" implicit="1" /><resources><resource id="RUNSCRIPT_1"><AT_TTICKET>AT_TTicket   {&#xD;
+   [TICKET] = BG_TDict   {&#xD;
+      [ "Name"  ] = "RUNSCRIPT/Default" &#xD;
+      [ "Version"  ] = 1S &#xD;
+      [ "CanHandleMultipleInput"  ] = TRUE &#xD;
+      [ "Revision"  ] = 0S &#xD;
+      [ "PublicParameters"  ] = BG_TArray  {&#xD;
+      } &#xD;
+   }&#xD;
+   [TASK] = BG_TDict   {&#xD;
+      [ "OutputDir"  ] = "" &#xD;
+      [ "Name"  ] = "RUNSCRIPT" &#xD;
+   }&#xD;
+   [INPUTS] = BG_TArray  {&#xD;
+   }&#xD;
+   [OUTPUTS] = BG_TArray  {&#xD;
+   }&#xD;
+   [PARAMETERS] = BG_TDict   {&#xD;
+      [ "SCRIPT_APPLICATION"  ] = "" &#xD;
+      [ "SCRIPT_FILE"  ] = "Forge-Process.ps1" &#xD;
+      [ "SCRIPT_TYPE"  ] = "PWSH" &#xD;
+      [ "SCRIPT_ASSISTANT"  ] = "NONE" &#xD;
+      [ "SCRIPT_PARAMETERS"  ] = BG_TArray  {&#xD;
+      } &#xD;
+   }&#xD;
+   [RESULTS] = BG_TDict   {&#xD;
+   }&#xD;
+}&#xD;
+</AT_TTICKET></resource></resources><layout><wfelement name="RUNSCRIPT_1"><preflocx>5162</preflocx><preflocy>5867</preflocy><label>FORGE - Prepare</label></wfelement><wfelement name="InputCondition_1"><preflocx>4941</preflocx><preflocy>5867</preflocy><label>Start</label></wfelement><wfelement name="OutputCondition_2"><preflocx>5376</preflocx><preflocy>5867</preflocy><label>OK</label></wfelement></layout><extra><stickynotes /></extra></bswf:process-definition>

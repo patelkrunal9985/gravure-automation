@@ -1,0 +1,61 @@
+# Direct-to-NAS artwork upload over Tailscale.
+#
+# Add these two services next to the existing gravure-agent worker stack in
+# QNAP Container Station (or as a second application). The upload service is
+# only bound to 127.0.0.1:8787 on the NAS; the Tailscale container exposes it
+# inside your tailnet as https://gravure-upload.<tailnet>.ts.net via
+# `tailscale serve` (serve.json). Nothing is exposed to the public internet.
+#
+# Files required in /share/Container/gravure-worker (already there for worker):
+#   gravure_worker.py, folder_rule.py, worker.env
+# plus the new:
+#   gravure_upload_server.py
+#
+# Files required in /share/Container/gravure-tailscale:
+#   serve.json (from tailscale-serve.json.example)
+#   state/     (directory; tailscale keeps its node identity here)
+#
+# TS_AUTHKEY: create a Tailscale auth key in the admin console with tag
+# tag:gravure-nas (Reusable: no, Ephemeral: no, Expiry: as you prefer) and put
+# it in the Container Station environment / .env file. Never commit it.
+
+version: "3.8"
+services:
+  gravure-upload:
+    image: python:3.11-slim
+    working_dir: /app
+    volumes:
+      - /share/KGAUTOMATION:/share/KGAUTOMATION
+      - /share/Container/gravure-worker:/app:ro
+    command: ["python", "-u", "/app/gravure_upload_server.py"]
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONDONTWRITEBYTECODE=1
+      - TZ=Asia/Kolkata
+      - UPLOAD_BIND=127.0.0.1
+      - UPLOAD_PORT=8787
+      - MAX_UPLOAD_MB=150
+      - UPLOAD_ALLOWED_ORIGINS=https://krunal.kreativgravures.com
+    restart: unless-stopped
+    network_mode: host
+
+  gravure-tailscale:
+    image: tailscale/tailscale:stable
+    hostname: gravure-upload
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - /share/Container/gravure-tailscale/state:/var/lib/tailscale
+      - /share/Container/gravure-tailscale/serve.json:/config/serve.json:ro
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY}
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_HOSTNAME=gravure-upload
+      - TS_USERSPACE=false
+      - TS_SERVE_CONFIG=/config/serve.json
+      - TS_AUTH_ONCE=true
+    restart: unless-stopped

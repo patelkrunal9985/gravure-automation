@@ -58,6 +58,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from folder_rule import JOB_SUBDIRS, RuleError, assert_inside, safe_root  # noqa: E402
+from forge_job_spec import build_job_spec  # noqa: E402
 from gravure_worker import (  # noqa: E402
     Erp,
     ErpError,
@@ -331,6 +332,41 @@ def _staged_name(pass_name: str, filename: str) -> str:
     return prefix + stem[:keep].rstrip(" .") + ext
 
 
+def _f(row, key) -> float | None:
+    """Float from a doc field, or None. Never guesses a missing value."""
+    value = (row or {}).get(key)
+    if value is None or value == "":
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    if out != out or out in (float("inf"), float("-inf")):
+        return None
+    return out
+
+
+def _job_spec(info: dict, p: dict, action: ForgeAction) -> dict:
+    """The job spec the processing station needs, written next to the staged file.
+
+    The builder lives in forge_job_spec.py, because the station bridge uses the
+    same one when it finds a staged file without a spec.
+    """
+    job = info.get("job") or {}
+    return build_job_spec(
+        pass_id=_s(p, "name"),
+        action_code=action.code,
+        action_label=action.label,
+        output_suffix=action.output_suffix or "",
+        result_state=action.result_state or "Converted",
+        job=dict(job, name=_s(p, "job")),
+        filename=info.get("filename") or "",
+        sha256=info.get("sha256") or "",
+        size=info.get("size") or 0,
+        generated_on=_now(),
+    )
+
+
 # --------------------------------------------------------------------------- processor
 
 
@@ -582,6 +618,17 @@ class ForgeProcessor:
 
         staged_name = _staged_name(name, info["filename"])
 
+        # The job spec carries everything the station needs about this job.
+        # Without a design size the station cannot scale the artwork to the
+        # repeat, so the pass stops here with a clear reason instead of
+        # failing later on the station.
+        spec = _job_spec(info, p, action)
+        if not spec.get("target_width_mm") or not spec.get("target_height_mm"):
+            raise PassFailure(
+                STATUS_FAILED,
+                f"job {_s(p, 'job')} has no design width/height, so the artwork "
+                "cannot be scaled to the repeat the order asks for")
+
         # Mark Sent in ERP before handing the file to the station, so a crash
         # never leaves a file in the inbox with a still-Queued pass.
         update = {
@@ -601,7 +648,17 @@ class ForgeProcessor:
 
         tmp = cfg.inbox / ".tmp" / f".{staged_name}.{uuid.uuid4().hex[:8]}"
         target = in_dir / staged_name
+        spec_path = in_dir / f"{name}.job.json"
+        spec_tmp = cfg.inbox / ".tmp" / f".{name}.job.json.{uuid.uuid4().hex[:8]}"
         try:
+            # the spec is in place before the artwork appears, so the station
+            # never sees a file without its job
+            with open(spec_tmp, "w", encoding="utf-8") as spec_fh:
+                json.dump(spec, spec_fh, indent=2, ensure_ascii=False)
+                spec_fh.flush()
+                os.fsync(spec_fh.fileno())
+            os.replace(spec_tmp, spec_path)
+
             with open(info["path"], "rb") as src_fh, open(tmp, "wb") as out_fh:
                 shutil.copyfileobj(src_fh, out_fh, 1024 * 1024)
                 out_fh.flush()
@@ -615,6 +672,8 @@ class ForgeProcessor:
             try:
                 if tmp.exists():
                     tmp.unlink()
+                if spec_tmp.exists():
+                    spec_tmp.unlink()
             except OSError:
                 pass
 
@@ -670,7 +729,7 @@ class ForgeProcessor:
                 except OSError as exc:
                     raise PassFailure(STATUS_FAILED,
                                       f"cannot read output file {q.name}: {exc}") from exc
-            return self._finish(cfg, p, action, outputs)
+            return self._finish(cfg, p, action, outputs, _read_marker(done_marker))
 
         if outputs and self._outputs_stable(outputs, cfg.stable_seconds):
             return self._finish(cfg, p, action, outputs)
@@ -714,7 +773,7 @@ class ForgeProcessor:
     # -- finish ----------------------------------------------------------------
 
     def _finish(self, cfg: ForgeConfig, p: dict, action: ForgeAction,
-                outputs: list) -> str:
+                outputs: list, station_notes: str = "") -> str:
         name = _s(p, "name")
         job_name = _s(p, "job")
         raw_source = _s(p, "source_path")
@@ -907,6 +966,8 @@ class ForgeProcessor:
             if d.get("row_reused"):
                 bits.append("[existing ERP row reused]")
             lines.append(" ".join(bits))
+        if station_notes:
+            lines.append(f"Station notes: {station_notes}")
         text = "\n".join(lines)
         self._add_stage(job_name, f"Forge · {action.label}", "DONE", text, started, name)
 
@@ -999,6 +1060,8 @@ class ForgeProcessor:
         if not PASS_NAME_RE.match(name) or not ACTION_CODE_RE.match(code):
             return
         prefix = name + "__"
+        own_files = (f"{name}.done", f"{name}.error",
+                     f"{name}.job.json", f"{name}.report.json")
         targets = []
         in_dir = cfg.inbox / code
         out_dir = cfg.outbox / code
@@ -1013,8 +1076,7 @@ class ForgeProcessor:
             for entry in entries:
                 if not entry.is_file():
                     continue
-                if (entry.name.startswith(prefix)
-                        or entry.name in (f"{name}.done", f"{name}.error")):
+                if entry.name.startswith(prefix) or entry.name in own_files:
                     targets.append(entry)
         for entry in targets:
             try:

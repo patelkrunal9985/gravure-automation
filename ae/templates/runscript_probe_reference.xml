@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bswf:process-definition xmlns:bswf="urn:jbpm.org:jpdl-3.2"><start-state name="InputCondition_1" /><end-state name="OutputCondition_2" outctxt="OutputCondition_2" /><node name="RUNSCRIPT_3"><action class="bstask"><warningpolicy>okonwarning</warningpolicy><taskname>RUNSCRIPT</taskname><resourceref>RUNSCRIPT_3</resourceref><label>Run Script</label><extrapins><extrapin name="Inputs" enabled="0" typ="inputs" exitstate="0,1" /></extrapins></action><transition name="RUNSCRIPT_3Error/1" to="errorcontinue_implicit" /></node><end-state name="errorcontinue_implicit" type="errorcontinue" outctxt="errorcontinue_implicit" implicit="1" /><resources><resource id="RUNSCRIPT_3"><AT_TTICKET>AT_TTicket   {&#xD;
+   [TICKET] = BG_TDict   {&#xD;
+      [ "Name"  ] = "RUNSCRIPT/Default" &#xD;
+      [ "Version"  ] = 1S &#xD;
+      [ "CanHandleMultipleInput"  ] = TRUE &#xD;
+      [ "Revision"  ] = 0S &#xD;
+      [ "PublicParameters"  ] = BG_TArray  {&#xD;
+      } &#xD;
+   }&#xD;
+   [TASK] = BG_TDict   {&#xD;
+      [ "OutputDir"  ] = "" &#xD;
+      [ "Name"  ] = "RUNSCRIPT" &#xD;
+   }&#xD;
+   [INPUTS] = BG_TArray  {&#xD;
+   }&#xD;
+   [OUTPUTS] = BG_TArray  {&#xD;
+   }&#xD;
+   [PARAMETERS] = BG_TDict   {&#xD;
+      [ "SCRIPT_APPLICATION"  ] = "" &#xD;
+      [ "SCRIPT_FILE"  ] = "" &#xD;
+      [ "SCRIPT_TYPE"  ] = "" &#xD;
+      [ "SCRIPT_ASSISTANT"  ] = "NONE" &#xD;
+      [ "SCRIPT_PARAMETERS"  ] = BG_TArray  {&#xD;
+      } &#xD;
+   }&#xD;
+   [RESULTS] = BG_TDict   {&#xD;
+   }&#xD;
+}&#xD;
+</AT_TTICKET></resource></resources><layout><wfelement name="InputCondition_1"><preflocx>5511</preflocx><preflocy>5895</preflocy><label>Start</label></wfelement><wfelement name="OutputCondition_2"><preflocx>6813</preflocx><preflocy>5895</preflocy><label>OK</label></wfelement><wfelement name="RUNSCRIPT_3"><preflocx>6041</preflocx><preflocy>5657</preflocy><label>Run Script</label></wfelement></layout><extra><stickynotes /></extra></bswf:process-definition>

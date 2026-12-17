@@ -1,0 +1,42 @@
+{
+  "version": 2,
+  "note": "Forge station profiles. Trap distances are still marked REPLACE - the shop standard gravure trap must be entered before the separation step is trusted.",
+  "press": "gravure",
+  "defaults": {
+    "bleed_mm": 0.5,
+    "trap_profile": "gravure_standard",
+    "sep_order": ["C", "M", "Y", "K"],
+    "output_dpi": 200,
+    "safety_margin_mm": 5.0,
+    "design_box_source": "trim",
+    "min_effective_dpi": 200
+  },
+  "substrate_map": {
+    "polyester": "film",
+    "pet": "film",
+    "bopp": "film",
+    "pp": "film",
+    "pe": "film",
+    "pvc": "film",
+    "petf": "film",
+    "paper": "paper",
+    "carton": "paper",
+    "board": "paper"
+  },
+  "overrides": [
+    { "match": { "customer": "CUSTOMER_A" }, "bleed_mm": 1.0 },
+    { "match": { "customer": "CUSTOMER_B" }, "bleed_mm": 1.0 },
+    { "match": { "customer": "CUSTOMER_C" }, "bleed_mm": 1.0 },
+    { "match": { "press": "gravure", "substrate": "film" }, "trap_profile": "gravure_film" },
+    { "match": { "press": "gravure", "substrate": "paper" }, "trap_profile": "gravure_paper" }
+  ],
+  "trap_presets": {
+    "gravure_standard": { "distance_mm": null, "note": "REPLACE with your standard gravure trap" },
+    "gravure_film": { "distance_mm": null, "note": "REPLACE with your film trap" },
+    "gravure_paper": { "distance_mm": null, "note": "REPLACE with your paper trap" }
+  },
+  "bleed_pal": {
+    "0.5": "pal/Gravure_Bleed_0.5mm.pal",
+    "1.0": "pal/Gravure_Bleed_1.0mm.pal"
+  }
+}

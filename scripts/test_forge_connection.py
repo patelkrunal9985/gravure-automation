@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import os
 import shutil
 import sys
@@ -186,6 +187,17 @@ class ForgeTestBase(unittest.TestCase):
         self.jobs = {
             self.job_name: {
                 "name": self.job_name,
+                "customer": "JPINX",
+                "job_type": "FABG",
+                "design_width": 520.0,
+                "design_height": 433.0,
+                "repeats": 1.0,
+                "steps": 1.0,
+                "cylinder_diameter": 137.9,
+                "material_width": 520.0,
+                "full_width": 520.0,
+                "print_on": "PVC",
+                "printing_side": "Reverse",
                 "files": [{
                     "name": self.source_row,
                     "filename": "graphics.pdf",
@@ -275,6 +287,13 @@ class ForgeTestBase(unittest.TestCase):
                 found.extend(p.name for p in d.iterdir())
         return sorted(found)
 
+    def job_spec(self, pass_name=None):
+        pass_name = pass_name or self.PASS_NAME
+        path = self.inbox / "prepare" / f"{pass_name}.job.json"
+        self.assertTrue(path.is_file(), f"expected a job spec at {path}")
+        with path.open("r", encoding="utf-8") as handle:
+            return json.load(handle)
+
 
 class TestForgeHappyPath(ForgeTestBase):
     def test_submit_then_done_end_to_end(self):
@@ -332,6 +351,46 @@ class TestForgeHappyPath(ForgeTestBase):
         self.assertIn("graphics_prepared.pdf", stages[0]["log"])
         # Staging cleaned: inbox copy, outbox output and markers are gone.
         self.assertEqual(self.staged_entries(), [])
+
+    def test_job_spec_is_written_next_to_the_staged_file(self):
+        result = self.poll()
+        self.assertEqual(result["submitted"], 1)
+        spec = self.job_spec()
+        self.assertEqual(spec["pass_id"], self.PASS_NAME)
+        self.assertEqual(spec["action_code"], "prepare")
+        self.assertEqual(spec["action_label"], "Prepare PDF")
+        self.assertEqual(spec["output_suffix"], "_prepared")
+        self.assertEqual(spec["job"], self.job_name)
+        self.assertEqual(spec["customer"], "JPINX")
+        self.assertEqual(spec["design_width_mm"], 520.0)
+        self.assertEqual(spec["design_height_mm"], 433.0)
+        self.assertEqual(spec["target_width_mm"], 520.0)
+        self.assertEqual(spec["target_height_mm"], 433.0)
+        self.assertEqual(spec["target_source"], "design_width/design_height")
+        self.assertEqual(spec["print_on"], "PVC")
+        self.assertEqual(spec["printing_side"], "Reverse")
+        self.assertEqual(spec["source_sha256"], sha(GOOD))
+        self.assertEqual(spec["source_filename"], "graphics.pdf")
+        self.assertEqual(spec["job_checks"], [])
+        # the spec is a staging file of this pass and is cleaned up with it
+        self.assertIn(self.PASS_NAME + ".job.json", self.staged_entries())
+
+    def test_job_spec_reports_a_job_that_disagrees_with_itself(self):
+        self.erp.jobs[self.job_name]["steps"] = 2.0
+        self.poll()
+        spec = self.job_spec()
+        self.assertTrue(spec["job_checks"])
+        self.assertIn("circumference", spec["job_checks"][0])
+
+    def test_job_without_design_size_fails_before_anything_is_staged(self):
+        self.erp.jobs[self.job_name]["design_width"] = 0
+        self.erp.jobs[self.job_name]["design_height"] = 0
+        self.poll()
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Failed")
+        self.assertIn("design width/height", row["error"])
+        self.assertEqual(self.staged_entries(), [])
+        self.assertFalse((self.kreativ / "graphics_prepared.pdf").exists())
 
     def test_existing_identical_output_is_accepted_without_duplicate_row(self):
         dest = self.kreativ / "graphics_prepared.pdf"
@@ -526,8 +585,9 @@ class TestForgeFailures(ForgeTestBase):
         self.assertEqual(second_row["status"], "Failed")
         self.assertIn("another Forge pass", second_row["error"])
         self.assertIn(self.PASS_NAME, second_row["error"])
-        staged = [p.name for p in (self.inbox / "prepare").iterdir() if p.is_file()]
-        self.assertEqual(staged, [self.PASS_NAME + "__graphics.pdf"])
+        staged = sorted(p.name for p in (self.inbox / "prepare").iterdir() if p.is_file())
+        self.assertEqual(staged, [self.PASS_NAME + ".job.json",
+                                  self.PASS_NAME + "__graphics.pdf"])
 
     def test_disabled_forge_does_nothing(self):
         self.erp.settings["forge_enabled"] = 0

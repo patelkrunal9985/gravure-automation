@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "enabled": true,
+  "station": "AE-MASTER-01",
+  "note": "Forge station configuration. The Automation Engine runs as the BGSYSTEM service account and the NAS only admits the local Administrator account, so the engine works on local roots. The station bridge (forge_bridge.py) copies the staged file in from the NAS inbox and the result back to the NAS outbox, under the local Administrator account.",
+  "inbox_root": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\inbox",
+  "outbox_root": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\outbox",
+  "profiles_path": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\profiles.json",
+  "python": "C:\\Program Files\\Python312\\python.exe",
+  "prepress_script": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge-Prepress.py",
+  "log_dir": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\log",
+  "output_suffix": "_processed",
+  "cdr_converter": {
+    "note": "No CDR converter is proven on this box yet. Until one is configured a CDR is refused with a clear error instead of being guessed at. {input} and {output} are replaced with the paths.",
+    "command": "",
+    "args": []
+  }
+}

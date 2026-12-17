@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "enabled": true,
+  "station": "AE-MASTER-01",
+  "note": "Forge station bridge. It runs as the local Administrator account, because that is the only identity the NAS lets into the staging share. The Automation Engine itself runs as BGSYSTEM and therefore works on the local roots only. The file names and the protocol are the ones the worker and the station script already use.",
+  "poll_seconds": 10,
+  "nas_inbox_root": "\\\\192.168.31.15\\forge_staging\\inbox",
+  "nas_outbox_root": "\\\\192.168.31.15\\forge_staging\\outbox",
+  "local_root": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge",
+  "state_file": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\bridge-state.json",
+  "log_file": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\bridge-events.jsonl",
+  "ae_host": "192.168.31.145",
+  "ae_ticket": "swft/FORGE Process",
+  "ae_user": "AE2211",
+  "job_folder": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\jobs",
+  "java": "C:\\Esko\\bg_prog_fastserver_v222\\jre_x64\\bin\\java.exe",
+  "classpath": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\launcher;C:\\Esko\\bg_prog_fastservercltnt_v222\\classes\\*",
+  "launcher": "ForgeWorkflowLauncher",
+  "launcher_timeout_seconds": 1800,
+  "max_attempts": 3,
+  "retry_seconds": 60,
+  "keep_local_files": false,
+  "http_port": 8789,
+  "erp_fallback": {
+    "enabled": true,
+    "note": "Fallback only. While the Forge worker container still runs an older build it stages the file without the job spec. The bridge then reads the job from ERPNext itself (read only, GET requests) and builds the same spec. The credentials are read at run time from the worker's own file on the NAS and are never copied onto this box. Switch this off as soon as the worker writes the spec again.",
+    "site": "https://krunal.kreativgravures.com",
+    "credentials_file": "\\\\192.168.31.15\\container\\gravure-worker\\worker.env",
+    "grace_seconds": 45
+  }
+}

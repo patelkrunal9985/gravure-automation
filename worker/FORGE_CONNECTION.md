@@ -9,10 +9,13 @@ ERPNext (Forge Pass queue)  <--- HTTPS out ---  gravure_forge.py (Container Stat
        |                                            |  copies to staging inbox
        |                                            v
        |                         /share/FORGE_STAGING/inbox/<action>/<pass>__<file>
-       |                                            |
-       |                         processing station (hot folder / workflow)
+       |                         /share/FORGE_STAGING/inbox/<action>/<pass>.job.json
        |                                            |
        |                                            v
+       |                         station bridge (runs as Administrator on the
+       |                         engine box: NAS <-> local folders, starts the
+       |                         workflow, hands the result back)
+       |                                            |
        |                         /share/FORGE_STAGING/outbox/<action>/<pass>__* + <pass>.done
        |                                            |
        |                                            v
@@ -26,7 +29,7 @@ Gravure Job → Files tab (Kreativ Files): tick rows → Forge selected → stat
 
 The worker never listens on a port and never calls the station directly. The
 station only sees two shared folders, so the internal station trigger can later
-change (folder watching, an API adapter, etc.) without changing ERP or the
+change (a different watcher, an API adapter, etc.) without changing ERP or the
 operator screen. The browser only talks to ERPNext; it never touches the
 station or the NAS.
 
@@ -60,6 +63,20 @@ the Forge configuration; existing permission rows are passed through unchanged.
 Nothing is written until `--apply` is run on purpose. `Forge enabled` stays off
 after applying the schema — enabling is a separate deliberate step.
 
+### Live settings
+
+| Setting | Value |
+|---|---|
+| `forge_enabled` | on |
+| `forge_inbox` | `/share/FORGE_STAGING/inbox` |
+| `forge_outbox` | `/share/FORGE_STAGING/outbox` |
+| `forge_poll_seconds` | 5 |
+| `forge_stable_seconds` | 10 |
+| `forge_timeout_minutes` | 20 |
+| `forge_max_parallel` | 1 |
+| `nas_root` | `/share/KGAUTOMATION` |
+| `forge_actions` | one row: `process` / `Process` / suffix `_processed` / result `Converted` / active |
+
 ## 2. Staging folders on the NAS
 
 Both paths must exist before Forge is enabled, must be absolute, and must be
@@ -81,9 +98,14 @@ Settings → Forge** if you use a different share. The worker creates the action
 subfolders on startup; the `inbox` and `outbox` folders themselves must already
 exist on the NAS.
 
-## 3. Station contract (hot folder)
+On this NAS the share is `forge_staging` and the DSM volume is
+`FORGE_STAGING`. The worker writes `/share/FORGE_STAGING/...` inside the
+container; the station reaches the same folders as
+`\\192.168.31.15\forge_staging\...`.
 
-The station's workflow for an action watches:
+## 3. Station contract
+
+The station watches:
 
 ```
 /share/FORGE_STAGING/inbox/<action code>/
@@ -94,6 +116,21 @@ and processes every file named:
 ```
 <pass id>__<source filename>          e.g.  FP-2026-00001__graphics.pdf
 ```
+
+Next to every staged file the worker writes the job spec:
+
+```
+/share/FORGE_STAGING/inbox/<action code>/<pass id>.job.json
+```
+
+The job spec carries the pass id, the action, the source fingerprint and the
+job values the station needs (customer, design width and height, repeats,
+steps, cylinder diameter, material width, print on, printing side). It is
+written **before** the artwork appears, so the station never sees a file
+without its job. It is removed with the rest of the pass's staging files.
+
+The spec builder lives in `worker/forge_job_spec.py` and is used by both the
+worker and the station bridge, so both sides always produce the same spec.
 
 Rules the station workflow must follow:
 
@@ -138,10 +175,45 @@ The worker guarantees:
 - an output name equal to the source name is rejected (use a non-empty output
   suffix);
 - the worker deletes only staging files that start with its own `<pass id>__`
-  or equal `<pass id>.done` / `<pass id>.error`; it never tidies the job tree;
+  or equal `<pass id>.done` / `<pass id>.error` / `<pass id>.job.json` /
+  `<pass id>.report.json`; it never tidies the job tree;
 - every result is recorded in ERP: a new `Gravure File` row (state
   `Converted` or `Generated`, note "Forged from ..."), a `Forge · <label>` stage
-  row (`DONE` or `FAILED`), and the Forge Pass row.
+  row (`DONE` or `FAILED`), and the Forge Pass row;
+- the station's own notes (for example a prepress warning) are copied into the
+  stage log and the pass log, so the reason is visible in ERPNext.
+
+### The station itself
+
+The workflow, the station script, the prepress core, the bridge and the station
+configuration are documented in `station/README.md`. The station writes the
+same `<pass id>__...` names into the outbox and the same `.done` / `.error`
+markers, so the contract above is unchanged.
+
+### The bridge (why there is one)
+
+The Automation Engine master services run as `BGSYSTEM`. The NAS staging
+share only admits the local `Administrator` identity — `BGSYSTEM` and `SYSTEM`
+get `Access is denied`, and changing the share permissions does not help.
+
+The engine therefore never touches the NAS. The bridge runs as `Administrator`
+on the engine box and:
+
+1. copies `<pass id>__<file>` and `<pass id>.job.json` from the NAS inbox into
+   a local inbox the engine service account can read,
+2. starts `swft/FORGE Process` for the local copy with
+   `ae/ForgeWorkflowLauncher.java`,
+3. copies the result, the report and the `.done` / `.error` marker back into
+   the NAS outbox.
+
+The bridge runs as the scheduled task `ForgeStationBridge` (interactive token
+of `Administrator`, starts at log on, restarts on failure) and reports its
+status on `http://127.0.0.1:8789/status` (loopback only).
+
+While the worker container runs an older build that does not write the job
+spec, the bridge can read the job from ERPNext itself (read only, GET
+requests) and build the same spec. That fallback is a safety net; switch it
+off once the worker writes the spec again.
 
 ## 4. Operator screen (Gravure Job → Files tab)
 
@@ -187,7 +259,8 @@ the station or the NAS.
 Same NAS folder as the main worker (`/share/Container/gravure-worker/`):
 
 ```
-gravure_forge.py      folder_rule.py      gravure_worker.py      worker.env
+gravure_forge.py      forge_job_spec.py      folder_rule.py
+gravure_worker.py     worker.env
 ```
 
 `worker.env` is the existing one — never commit it. The Forge worker does not
@@ -213,6 +286,10 @@ and exits non-zero if anything would block the worker, then reports how many
 passes are queued/active. `FORGE_ROOT`, `FORGE_INBOX`, `FORGE_OUTBOX` exist only
 for local testing and override the corresponding settings; `FORGE_ROOT` must
 still end in `KGAUTOMATION`.
+
+The container mounts the worker folder read-only, so a new build of
+`gravure_forge.py` is only used after the container is restarted in Container
+Station.
 
 ## 6. Pilot checklist (after the open items are answered)
 
@@ -243,29 +320,47 @@ still end in `KGAUTOMATION`.
    appears in the table after the automatic reload). Only then announce the
    Forge button to operators.
 
+### What the first pilot showed
+
+Pass `FP-2026-0003031` (job `KG2627070043`, `KG2627070276.pdf`) ran the whole
+loop on 2026-12-17: worker staged the file, the bridge built the job spec and
+started `swft/FORGE Process`, the station wrote
+`KG2627070276_processed.pdf` (124,622 bytes) into the source folder in
+`Customer Files`, the worker created the Files row and marked the pass `Done`.
+The source file stayed byte-identical.
+
+Two findings from that run:
+
+- the artwork does not have the aspect ratio of the design repeat (scaled
+  height 247.52 mm against the 108.60 mm the order asks for) and carries no
+  bleed. The prepress reported both as warnings; it did not distort the file.
+  An operator or engineer has to decide what the right repeat is.
+- the container still ran the older worker build, so the worker did not write
+  the job spec (the bridge did) and did not add the `Forge · Process` stage row
+  to the job. Restarting the container in Container Station fixes both.
+
 ## 7. Offline tests
 
 ```
-python scripts/test_forge_connection.py   # schema plan + worker loop (29 tests)
+python scripts/test_forge_connection.py   # schema plan + worker loop (32 tests)
 python scripts/test_forge_ui.py           # Files-tab client script in headless Edge/Chrome
+python scripts/test_forge_station.py      # prepress core + Run Script wrapper (11 tests)
+python scripts/test_forge_bridge.py       # the bridge: intake, spec fallback, file rules (10 tests)
 ```
 
 `test_forge_ui.py` runs the real `worker/gravure_files_tables.js` in a headless
 browser with a small ERPNext stub (skips the browser test if no Chromium/Edge is
-installed). No ERP, NAS or station is contacted by either test.
+installed). No ERP, NAS or station is contacted by any of the tests.
 
 ## 8. Open items before live use
 
-- Processing station version, admin access and whether its workflow can watch
-  `inbox/<action>` and write `outbox/<action>` + `<pass>.done`.
-- Real staging share paths that both the NAS worker container and the station
-  can see.
-- First action row details: code, label, engine workflow name, output suffix
-  and result state (for example `graphics_prepared.pdf` → `Converted`).
-- Expected runtime per file (to set `forge_timeout_minutes`) and desired
-  `forge_max_parallel`.
-- The Files-tab screen is restricted to Kreativ Files rows; confirm the first
-  action is intended for those files (e.g. PDFs) and whether the station
-  workflow should reject other file types.
+- Restart the Forge worker container so the new build (job spec + `Forge ·
+  Process` stage row) is in use, and switch the bridge's ERPNext fallback off.
+- The real trap distances in `station/profiles.json` (still `REPLACE`).
+- A CDR converter, or a written rule that CDR files are refused.
+- The artwork of the test job does not match the repeat of the order: decide
+  the rule (scale to the width and report, or refuse) with the shop.
+- The separation step (`Optimize PDF Separations (Classic)`) is not part of the
+  workflow yet.
 - Whether to remove the separate legacy `Gravure Job.ae_ticket` / `ae_job_id`
   fields later (not part of the Forge schema script).

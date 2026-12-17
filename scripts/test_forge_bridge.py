@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Offline tests for the Forge station bridge.
+
+No ERP, no NAS, no workflow engine: a temp folder, a fake ERPNext client and
+the real bridge code.
+
+Run:  python scripts/test_forge_bridge.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "station"))
+sys.path.insert(0, str(ROOT / "worker"))
+
+import forge_bridge  # noqa: E402
+from forge_job_spec import build_job_spec  # noqa: E402
+
+
+PASS_ID = "FP-2026-0003031"
+STAGED_NAME = f"{PASS_ID}__KG2627070276.pdf"
+
+
+class FakeErp:
+    """A very small stand-in for the read-only ERPNext client."""
+
+    def __init__(self, job: dict | None = None, action: dict | None = None):
+        self.job = job if job is not None else {
+            "name": "KG2627070043",
+            "job_name": "VENUSIA CARAPLUS LOTION 100 ML-SALES PACK",
+            "customer": "BULLION FLEXI PACK PVT LTD",
+            "job_type": "DCRC",
+            "design_width": 175.0,
+            "design_height": 108.6,
+            "repeats": 3.0,
+            "steps": 5.0,
+            "cylinder_diameter": 172.84,
+            "material_width": 525.0,
+            "full_width": 720.0,
+            "print_on": "Polyester",
+            "printing_side": "Reverse",
+        }
+        self.action_row = action if action is not None else {
+            "code": "process",
+            "label": "Process",
+            "output_suffix": "_processed",
+            "result_state": "Converted",
+            "active": 1,
+        }
+        self.pass_doc_value = {
+            "name": PASS_ID,
+            "job": "KG2627070043",
+            "source_filename": "KG2627070276.pdf",
+            "source_sha256": "abc123",
+            "source_size": 75025,
+            "action_code": "process",
+            "action_label": "Process",
+            "modified": "2026-12-17 19:50:42.000000",
+        }
+
+    def pass_doc(self, name: str) -> dict:
+        return dict(self.pass_doc_value) if name == PASS_ID else {}
+
+    def job_doc(self, name: str) -> dict:
+        return dict(self.job) if name == self.job.get("name") else {}
+
+    def action(self, code: str) -> dict:
+        return dict(self.action_row) if code.lower() == self.action_row["code"].lower() else {}
+
+
+class BridgeTestBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="forge-bridge-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+        self.nas_inbox = self.tmp / "nas" / "inbox"
+        self.nas_outbox = self.tmp / "nas" / "outbox"
+        self.local_root = self.tmp / "local"
+        for folder in (self.nas_inbox / "process", self.nas_outbox / "process"):
+            folder.mkdir(parents=True)
+
+        self.staged = self.nas_inbox / "process" / STAGED_NAME
+        self.staged.write_bytes(b"%PDF-1.4 fake artwork")
+
+    def make_bridge(self, fallback: bool = False, grace: float = 45) -> "forge_bridge.Bridge":
+        config = {
+            "enabled": True,
+            "nas_inbox_root": str(self.nas_inbox),
+            "nas_outbox_root": str(self.nas_outbox),
+            "local_root": str(self.local_root),
+            "state_file": str(self.tmp / "state.json"),
+            "log_file": str(self.tmp / "events.jsonl"),
+            "poll_seconds": 1,
+            "keep_local_files": False,
+            "erp_fallback": {
+                "enabled": fallback,
+                "site": "https://example.invalid",
+                "credentials_file": str(self.tmp / "missing.env"),
+                "grace_seconds": grace,
+            },
+        }
+        bridge = forge_bridge.Bridge(config)
+        bridge.prepare()
+        return bridge
+
+    def age_the_staged_file(self, seconds: float) -> None:
+        stamp = time.time() - seconds
+        os.utime(self.staged, (stamp, stamp))
+
+
+class TestIntake(BridgeTestBase):
+    def test_a_file_without_a_spec_waits_for_the_worker(self):
+        bridge = self.make_bridge(fallback=False)
+        self.assertEqual(bridge.staged_files(), [])
+
+    def test_the_workers_own_spec_is_used(self):
+        spec = self.nas_inbox / "process" / f"{PASS_ID}.job.json"
+        spec.write_text(json.dumps({"pass_id": PASS_ID, "action_code": "process"}),
+                        encoding="utf-8")
+        bridge = self.make_bridge(fallback=False)
+        found = bridge.staged_files()
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][1], PASS_ID)
+        self.assertEqual(found[0][3], spec)
+
+        bridge.intake()
+        local = bridge.local_inbox / "process" / STAGED_NAME
+        self.assertTrue(local.is_file())
+        self.assertTrue((bridge.local_inbox / "process" / f"{PASS_ID}.job.json").is_file())
+        self.assertEqual(bridge.state[PASS_ID]["state"], "staged")
+
+    def test_the_fallback_waits_for_the_grace_period(self):
+        bridge = self.make_bridge(fallback=True, grace=120)
+        self.age_the_staged_file(10)
+        self.assertEqual(bridge.staged_files(), [])
+
+    def test_the_fallback_builds_the_spec_from_erp(self):
+        bridge = self.make_bridge(fallback=True, grace=45)
+        self.age_the_staged_file(120)
+        bridge._erp = FakeErp()
+        found = bridge.staged_files()
+        self.assertEqual(len(found), 1)
+        self.assertIsNone(found[0][3])
+
+        bridge.intake()
+        local_spec = bridge.local_inbox / "process" / f"{PASS_ID}.job.json"
+        self.assertTrue(local_spec.is_file())
+        spec = json.loads(local_spec.read_text(encoding="utf-8"))
+        self.assertEqual(spec["pass_id"], PASS_ID)
+        self.assertEqual(spec["action_code"], "process")
+        self.assertEqual(spec["output_suffix"], "_processed")
+        self.assertEqual(spec["result_state"], "Converted")
+        self.assertEqual(spec["job"], "KG2627070043")
+        self.assertAlmostEqual(spec["target_width_mm"], 175.0)
+        self.assertAlmostEqual(spec["target_height_mm"], 108.6)
+        self.assertEqual(spec["source_filename"], "KG2627070276.pdf")
+        self.assertEqual(spec["source_sha256"], "abc123")
+
+    def test_the_fallback_spec_matches_the_worker_builder(self):
+        bridge = self.make_bridge(fallback=True, grace=45)
+        bridge._erp = FakeErp()
+        spec = bridge.build_spec(PASS_ID, "process", self.staged)
+        expected = build_job_spec(
+            pass_id=PASS_ID,
+            action_code="process",
+            action_label="Process",
+            output_suffix="_processed",
+            result_state="Converted",
+            job=dict(FakeErp().job, name="KG2627070043"),
+            filename="KG2627070276.pdf",
+            sha256="abc123",
+            size=75025,
+            generated_on="2026-12-17 19:50:42.000000",
+        )
+        self.assertEqual(spec, expected)
+
+    def test_the_fallback_does_not_guess_a_missing_job(self):
+        bridge = self.make_bridge(fallback=True, grace=45)
+        bridge._erp = FakeErp()
+        bridge._erp.pass_doc_value = {"name": PASS_ID}
+        with self.assertRaises(forge_bridge.ErpReadError):
+            bridge.build_spec(PASS_ID, "process", self.staged)
+
+    def test_an_erp_failure_leaves_the_pass_alone(self):
+        bridge = self.make_bridge(fallback=True, grace=45)
+        self.age_the_staged_file(120)
+        bridge._erp = FakeErp()
+        bridge._erp.pass_doc_value = {"name": PASS_ID}
+
+        class Broken:
+            def pass_doc(self, name):
+                raise forge_bridge.ErpReadError("ERPNext is not reachable")
+
+        bridge._erp = Broken()
+        bridge.intake()
+        self.assertNotIn(PASS_ID, bridge.state)
+        self.assertFalse((bridge.local_inbox / "process" / f"{PASS_ID}.job.json").exists())
+
+
+class TestFileRules(BridgeTestBase):
+    def test_a_different_file_is_never_overwritten(self):
+        bridge = self.make_bridge()
+        target = self.tmp / "target.bin"
+        target.write_bytes(b"someone else's file")
+        with self.assertRaises(FileExistsError):
+            bridge.copy_verified(self.staged, target)
+        self.assertEqual(target.read_bytes(), b"someone else's file")
+
+    def test_the_same_file_is_accepted(self):
+        bridge = self.make_bridge()
+        target = self.tmp / "target.bin"
+        target.write_bytes(self.staged.read_bytes())
+        self.assertEqual(bridge.copy_verified(self.staged, target), "identical")
+
+    def test_the_state_file_survives_a_restart(self):
+        bridge = self.make_bridge()
+        bridge.state = {PASS_ID: {"state": "delivered"}}
+        bridge._save_state()
+        again = self.make_bridge()
+        self.assertIn(PASS_ID, again.state)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,0 +1,658 @@
+#!/usr/bin/env python3
+"""Forge prepress core.
+
+Takes one artwork file (PDF, or a CDR that the station has already turned into
+a PDF) and the job spec that the Forge worker wrote next to it, and produces a
+print-ready PDF:
+
+  * the artwork is scaled so that ONE design repeat is exactly the size the
+    sales order asks for (design_width x design_height in mm),
+  * the page boxes are set: TrimBox = the design repeat, BleedBox = trim plus
+    the profile bleed, MediaBox = bleed plus a safety margin,
+  * a machine readable report is written so every decision is auditable.
+
+The input is never modified. The output is a new file.
+
+    python Forge-Prepress.py --input FILE --job-spec FILE --output FILE
+                             [--profiles FILE] [--report FILE] [--check]
+
+Exit codes: 0 = ok, 1 = warning, 2 = error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import logging
+import math
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+try:
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import RectangleObject
+except ImportError as exc:  # pragma: no cover - depends on the box
+    raise SystemExit(f"pypdf is required on the station: {exc}")
+
+MM_TO_PT = 72.0 / 25.4
+PT_TO_MM = 25.4 / 72.0
+TOOL = "forge-prepress"
+TOOL_VERSION = 1
+
+EXIT_OK = 0
+EXIT_WARNING = 1
+EXIT_ERROR = 2
+
+# pypdf complains about files whose trailer size does not match the number of
+# objects. That is a note about the source file, not a failure, and it must
+# not end up on stderr: the Automation Engine task treats stderr as an error.
+SOURCE_WARNINGS: list[str] = []
+
+
+class _WarningCollector(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            SOURCE_WARNINGS.append(record.getMessage())
+        except Exception:
+            pass
+
+
+def _capture_pypdf_warnings() -> None:
+    logger = logging.getLogger("pypdf")
+    logger.setLevel(logging.WARNING)
+    logger.propagate = False
+    for handler in logger.handlers:
+        if isinstance(handler, _WarningCollector):
+            return
+    logger.addHandler(_WarningCollector())
+
+
+_capture_pypdf_warnings()
+
+
+# ---------------------------------------------------------------------------
+# small helpers
+# ---------------------------------------------------------------------------
+
+
+def mm(value: Any) -> float | None:
+    """Best effort float, or None."""
+    if value is None or value == "":
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(out) or math.isinf(out):
+        return None
+    return out
+
+
+def sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+@dataclass
+class Box:
+    left: float
+    bottom: float
+    right: float
+    top: float
+
+    @property
+    def width(self) -> float:
+        return self.right - self.left
+
+    @property
+    def height(self) -> float:
+        return self.top - self.bottom
+
+    def as_mm(self) -> dict[str, float]:
+        return {
+            "left": round(self.left * PT_TO_MM, 3),
+            "bottom": round(self.bottom * PT_TO_MM, 3),
+            "right": round(self.right * PT_TO_MM, 3),
+            "top": round(self.top * PT_TO_MM, 3),
+            "width": round(self.width * PT_TO_MM, 3),
+            "height": round(self.height * PT_TO_MM, 3),
+        }
+
+
+def _box_from(page: Any, name: str) -> Box | None:
+    try:
+        raw = getattr(page, name)
+    except Exception:
+        return None
+    if raw is None:
+        return None
+    try:
+        left, bottom, right, top = (float(raw[0]), float(raw[1]), float(raw[2]), float(raw[3]))
+    except Exception:
+        return None
+    if right <= left or top <= bottom:
+        return None
+    return Box(left, bottom, right, top)
+
+
+# ---------------------------------------------------------------------------
+# profile resolution
+# ---------------------------------------------------------------------------
+
+
+def normalise(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
+
+
+def substrate_class(print_on: Any, mapping: dict[str, Any]) -> str:
+    """Map the sales order's substrate wording onto a profile class."""
+    text = str(print_on or "").strip().lower()
+    if not text:
+        return ""
+    for key, value in (mapping or {}).items():
+        if key in text:
+            return str(value)
+    return text
+
+
+def resolve_profile(profiles: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+    """Merge defaults with the first matching override (later overrides win)."""
+    defaults = dict(profiles.get("defaults") or {})
+    resolved: dict[str, Any] = {
+        "bleed_mm": mm(defaults.get("bleed_mm")) or 0.0,
+        "trap_profile": defaults.get("trap_profile") or "gravure_standard",
+        "sep_order": list(defaults.get("sep_order") or ["C", "M", "Y", "K"]),
+        "output_dpi": mm(defaults.get("output_dpi")) or 200.0,
+        "safety_margin_mm": mm(defaults.get("safety_margin_mm")) or 0.0,
+        "design_box_source": defaults.get("design_box_source") or "trim",
+        "min_effective_dpi": mm(defaults.get("min_effective_dpi")) or 0.0,
+        "matched_overrides": [],
+    }
+
+    match_values = {
+        "customer": normalise(context.get("customer")),
+        "substrate": normalise(context.get("substrate")),
+        "press": normalise(context.get("press")),
+        "job_type": normalise(context.get("job_type")),
+    }
+
+    for override in profiles.get("overrides") or []:
+        conditions = override.get("match") or {}
+        if not conditions:
+            continue
+        matched = True
+        for key, wanted in conditions.items():
+            if normalise(match_values.get(key)) != normalise(wanted):
+                matched = False
+                break
+        if not matched:
+            continue
+        for key, value in override.items():
+            if key == "match":
+                continue
+            resolved[key] = value
+        resolved["matched_overrides"].append(dict(conditions))
+
+    # trap distance comes from the trap preset table
+    trap_presets = profiles.get("trap_presets") or {}
+    preset = trap_presets.get(resolved.get("trap_profile")) or {}
+    resolved["trap_distance_mm"] = mm(preset.get("distance_mm"))
+    resolved["trap_note"] = preset.get("note")
+    return resolved
+
+
+# ---------------------------------------------------------------------------
+# effective resolution check
+# ---------------------------------------------------------------------------
+
+
+def _mat_mul(m: tuple[float, ...], n: tuple[float, ...]) -> tuple[float, ...]:
+    a1, b1, c1, d1, e1, f1 = m
+    a2, b2, c2, d2, e2, f2 = n
+    return (
+        a1 * a2 + b1 * c2,
+        a1 * b2 + b1 * d2,
+        c1 * a2 + d1 * c2,
+        c1 * b2 + d1 * d2,
+        e1 * a2 + f1 * c2 + e2,
+        e1 * b2 + f1 * d2 + f2,
+    )
+
+
+def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
+    """Native and effective DPI of every image placed on the page.
+
+    The content stream is walked once; the CTM at the moment of each `Do` on
+    an image XObject gives the placement size, so the effective resolution
+    after our own scaling can be reported honestly. Form XObjects are opened
+    and walked as well, because Illustrator artwork keeps its images there.
+    """
+    out: list[dict[str, Any]] = []
+    try:
+        resources = page.get("/Resources")
+        resources = resources.get_object() if resources is not None else {}
+    except Exception:
+        return out
+
+    def xobjects_of(res: Any) -> dict[str, Any]:
+        try:
+            xobjects = res.get("/XObject") if hasattr(res, "get") else None
+            return xobjects.get_object() if xobjects is not None else {}
+        except Exception:
+            return {}
+
+    def record(xobj: Any, label: str, ctm: tuple[float, ...]) -> None:
+        px_w = float(xobj.get("/Width") or 0)
+        px_h = float(xobj.get("/Height") or 0)
+        if px_w <= 0 or px_h <= 0:
+            return
+        placed_w = math.hypot(ctm[0], ctm[1]) * page_scale
+        placed_h = math.hypot(ctm[2], ctm[3]) * page_scale
+        dpi_x = px_w / (placed_w / 72.0) if placed_w > 0 else 0.0
+        dpi_y = px_h / (placed_h / 72.0) if placed_h > 0 else 0.0
+        out.append(
+            {
+                "xobject": label,
+                "pixels": [int(px_w), int(px_h)],
+                "placed_mm": [
+                    round(placed_w * PT_TO_MM, 2),
+                    round(placed_h * PT_TO_MM, 2),
+                ],
+                "effective_dpi": [round(dpi_x, 1), round(dpi_y, 1)],
+            }
+        )
+
+    def walk(
+        stream_obj: Any,
+        res: Any,
+        ctm: tuple[float, ...],
+        depth: int,
+        seen: set[int],
+        label: str,
+    ) -> None:
+        """Walk one content stream, following form XObjects."""
+        if depth > 6 or stream_obj is None:
+            return
+        try:
+            from pypdf.generic import ContentStream
+
+            operations = ContentStream(stream_obj, page.pdf).operations
+        except Exception:
+            return
+
+        xobjects = xobjects_of(res)
+        local = ctm
+        stack: list[tuple[float, ...]] = []
+
+        for operands, operator in operations:
+            try:
+                if operator == b"q":
+                    stack.append(local)
+                elif operator == b"Q":
+                    local = stack.pop() if stack else local
+                elif operator == b"cm" and len(operands) == 6:
+                    local = _mat_mul(tuple(float(x) for x in operands), local)
+                elif operator == b"Do" and operands:
+                    name = str(operands[0])
+                    if not name.startswith("/"):
+                        name = "/" + name
+                    try:
+                        xobj = xobjects[name].get_object()
+                    except Exception:
+                        continue
+                    subtype = str(xobj.get("/Subtype") or "")
+                    child_label = f"{label}{name}"
+                    if subtype == "/Image":
+                        record(xobj, child_label, local)
+                    elif subtype == "/Form":
+                        marker = id(xobj)
+                        if marker in seen:
+                            continue
+                        matrix = xobj.get("/Matrix")
+                        form_matrix = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+                        if matrix is not None:
+                            try:
+                                form_matrix = tuple(float(v) for v in matrix)
+                            except Exception:
+                                pass
+                        combined = _mat_mul(form_matrix, local)
+                        form_res = xobj.get("/Resources")
+                        form_res = form_res.get_object() if form_res is not None else res
+                        walk(
+                            xobj,
+                            form_res,
+                            combined,
+                            depth + 1,
+                            seen | {marker},
+                            child_label + "/",
+                        )
+            except Exception:
+                continue
+
+    try:
+        contents = page.get_contents()
+    except Exception:
+        contents = None
+    walk(contents, resources, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), 0, set(), "")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# the prepress itself
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Result:
+    pages: list[dict[str, Any]] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+
+def prepress(
+    src: Path,
+    dst: Path,
+    spec: dict[str, Any],
+    profile: dict[str, Any],
+    check_only: bool = False,
+) -> Result:
+    result = Result()
+
+    for check in spec.get("job_checks") or []:
+        result.warnings.append(f"the job record disagrees with itself: {check}")
+
+    reader = PdfReader(str(src))
+    if reader.is_encrypted:
+        try:
+            reader.decrypt("")
+        except Exception as exc:
+            result.errors.append(f"source PDF is encrypted and cannot be opened: {exc}")
+            return result
+
+    target_w_mm = mm(spec.get("target_width_mm"))
+    target_h_mm = mm(spec.get("target_height_mm"))
+    bleed_mm = mm(profile.get("bleed_mm")) or 0.0
+    safety_mm = mm(profile.get("safety_margin_mm")) or 0.0
+    source_pref = str(profile.get("design_box_source") or "trim").lower()
+
+    if target_w_mm is None or target_w_mm <= 0:
+        result.errors.append(
+            "the job spec has no target design size (target_width_mm); "
+            "the artwork cannot be scaled to the sales order repeat"
+        )
+        return result
+
+    bleed_pt = bleed_mm * MM_TO_PT
+    safety_pt = safety_mm * MM_TO_PT
+    target_w_pt = target_w_mm * MM_TO_PT
+
+    writer = PdfWriter(clone_from=reader)
+    if reader.metadata:
+        try:
+            writer.add_metadata({k: str(v) for k, v in reader.metadata.items() if v is not None})
+        except Exception:
+            pass
+
+    for index, page in enumerate(writer.pages):
+        media = _box_from(page, "mediabox")
+        if media is None:
+            result.errors.append(f"page {index + 1} has no usable MediaBox")
+            continue
+
+        design_box: Box | None = None
+        box_used = "media"
+        if source_pref in ("trim", "auto"):
+            design_box = _box_from(page, "trimbox")
+            if design_box is not None:
+                box_used = "trim"
+        if design_box is None and source_pref in ("bleed", "auto", "trim"):
+            design_box = _box_from(page, "bleedbox")
+            if design_box is not None:
+                box_used = "bleed"
+        if design_box is None:
+            design_box = media
+            box_used = "media"
+
+        scale = target_w_pt / design_box.width
+        target_h_pt = target_h_mm * MM_TO_PT if target_h_mm else design_box.height * scale
+        actual_h_pt = design_box.height * scale
+
+        # Place the design repeat at (safety + bleed) and scale the artwork.
+        offset_x = safety_pt + bleed_pt - scale * design_box.left
+        offset_y = safety_pt + bleed_pt - scale * design_box.bottom
+
+        page_info: dict[str, Any] = {
+            "page": index + 1,
+            "design_box_source": box_used,
+            "scale": round(scale, 6),
+            "source_boxes_mm": {
+                "media": media.as_mm(),
+                "trim": (_box_from(page, "trimbox") or Box(0, 0, 0, 0)).as_mm(),
+                "bleed": (_box_from(page, "bleedbox") or Box(0, 0, 0, 0)).as_mm(),
+            },
+        }
+
+        if target_h_mm and abs(actual_h_pt - target_h_pt) > 0.5 * MM_TO_PT:
+            result.warnings.append(
+                f"page {index + 1}: scaled height is {actual_h_pt * PT_TO_MM:.2f} mm but the "
+                f"sales order asks for {target_h_mm:.2f} mm; the width was matched exactly "
+                f"(the repeat around the cylinder), so the height difference is real"
+            )
+        page_info["output_repeat_mm"] = {
+            "width": round(target_w_pt * PT_TO_MM, 3),
+            "height": round(actual_h_pt * PT_TO_MM, 3),
+            "requested_height": target_h_mm,
+        }
+
+        # bleed that the source actually carries
+        src_bleed = min(
+            design_box.left - media.left,
+            media.right - design_box.right,
+            design_box.bottom - media.bottom,
+            media.top - design_box.top,
+        )
+        if src_bleed < 0:
+            src_bleed = 0.0
+        src_bleed_mm = src_bleed * PT_TO_MM
+        scaled_bleed_mm = src_bleed_mm * scale
+        page_info["source_bleed_mm"] = round(src_bleed_mm, 3)
+        page_info["scaled_source_bleed_mm"] = round(scaled_bleed_mm, 3)
+        if bleed_mm > 0 and scaled_bleed_mm + 0.01 < bleed_mm:
+            result.warnings.append(
+                f"page {index + 1}: the source only carries {src_bleed_mm:.2f} mm of bleed "
+                f"({scaled_bleed_mm:.2f} mm after scaling) but the profile asks for "
+                f"{bleed_mm:.2f} mm; the area outside the trim box in the output is empty"
+            )
+
+        # image resolution after the scale
+        images = image_resolutions(page, scale)
+        page_info["images"] = images
+        min_dpi = mm(profile.get("min_effective_dpi")) or 0.0
+        if min_dpi > 0:
+            values = [dpi for image in images for dpi in image["effective_dpi"] if dpi > 0]
+            if values:
+                lowest = min(values)
+                page_info["lowest_effective_dpi"] = lowest
+                if lowest + 0.5 < min_dpi:
+                    result.warnings.append(
+                        f"page {index + 1}: the lowest effective image resolution after "
+                        f"scaling is {lowest:.0f} dpi, below the {min_dpi:.0f} dpi the "
+                        f"profile asks for"
+                    )
+
+        if not check_only:
+            page.add_transformation((scale, 0.0, 0.0, scale, offset_x, offset_y))
+
+            trim_left = safety_pt + bleed_pt
+            trim_bottom = safety_pt + bleed_pt
+            trim_right = trim_left + target_w_pt
+            trim_top = trim_bottom + actual_h_pt
+
+            bleed_left = safety_pt
+            bleed_bottom = safety_pt
+            bleed_right = bleed_left + target_w_pt + 2 * bleed_pt
+            bleed_top = bleed_bottom + actual_h_pt + 2 * bleed_pt
+
+            media_right = bleed_right + safety_pt
+            media_top = bleed_top + safety_pt
+
+            page.mediabox = RectangleObject((0, 0, media_right, media_top))
+            page.cropbox = RectangleObject((0, 0, media_right, media_top))
+            page.trimbox = RectangleObject((trim_left, trim_bottom, trim_right, trim_top))
+            page.bleedbox = RectangleObject((bleed_left, bleed_bottom, bleed_right, bleed_top))
+            page.artbox = RectangleObject((trim_left, trim_bottom, trim_right, trim_top))
+
+            # annotations live in the same space and have to follow the artwork
+            try:
+                for annot in page.get("/Annots") or []:
+                    obj = annot.get_object()
+                    rect = obj.get("/Rect")
+                    if rect is None:
+                        continue
+                    values = [float(v) for v in rect]
+                    moved = [
+                        scale * values[0] + offset_x,
+                        scale * values[1] + offset_y,
+                        scale * values[2] + offset_x,
+                        scale * values[3] + offset_y,
+                    ]
+                    for i, value in enumerate(moved):
+                        rect[i] = value
+            except Exception:
+                pass
+
+        page_info["output_boxes_mm"] = {
+            "media": Box(0, 0, bleed_right + safety_pt, bleed_top + safety_pt).as_mm(),
+            "trim": Box(
+                safety_pt + bleed_pt,
+                safety_pt + bleed_pt,
+                safety_pt + bleed_pt + target_w_pt,
+                safety_pt + bleed_pt + actual_h_pt,
+            ).as_mm(),
+            "bleed": Box(
+                safety_pt,
+                safety_pt,
+                safety_pt + target_w_pt + 2 * bleed_pt,
+                safety_pt + actual_h_pt + 2 * bleed_pt,
+            ).as_mm(),
+        }
+        result.pages.append(page_info)
+
+    if not check_only and result.ok:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dst.with_name(dst.name + ".tmp")
+        with tmp.open("wb") as handle:
+            writer.write(handle)
+        tmp.replace(dst)
+
+    return result
+
+
+# ---------------------------------------------------------------------------
+# entry point
+# ---------------------------------------------------------------------------
+
+
+def load_json(path: Path) -> dict[str, Any]:
+    with path.open("r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Forge prepress core")
+    parser.add_argument("--input", required=True, help="artwork file (PDF)")
+    parser.add_argument("--job-spec", required=True, help="<pass id>.job.json written by the worker")
+    parser.add_argument("--output", help="output PDF (not needed with --check)")
+    parser.add_argument("--profiles", help="profiles.json (defaults to the path in the job spec)")
+    parser.add_argument("--report", help="where to write the JSON report")
+    parser.add_argument("--check", action="store_true", help="report only, write nothing")
+    args = parser.parse_args(argv)
+
+    src = Path(args.input)
+    if not src.is_file():
+        print(f"input not found: {src}", file=sys.stderr)
+        return EXIT_ERROR
+
+    spec_path = Path(args.job_spec)
+    if not spec_path.is_file():
+        print(f"job spec not found: {spec_path}", file=sys.stderr)
+        return EXIT_ERROR
+    spec = load_json(spec_path)
+
+    profiles_path = args.profiles or spec.get("profiles_path")
+    if not profiles_path:
+        print("no profiles.json given and none in the job spec", file=sys.stderr)
+        return EXIT_ERROR
+    profiles = load_json(Path(profiles_path))
+
+    context = {
+        "customer": spec.get("customer"),
+        "substrate": substrate_class(
+            spec.get("print_on"), profiles.get("substrate_map") or {}
+        ),
+        "press": spec.get("press") or profiles.get("press"),
+        "job_type": spec.get("job_type"),
+    }
+    profile = resolve_profile(profiles, context)
+
+    if args.check:
+        dst = Path(str(src) + ".check")
+    elif not args.output:
+        print("--output is required unless --check is used", file=sys.stderr)
+        return EXIT_ERROR
+    else:
+        dst = Path(args.output)
+
+    result = prepress(src, dst, spec, profile, check_only=args.check)
+
+    report = {
+        "tool": TOOL,
+        "version": TOOL_VERSION,
+        "generated_on": spec.get("generated_on"),
+        "pass_id": spec.get("pass_id"),
+        "job": spec.get("job"),
+        "customer": spec.get("customer"),
+        "action_code": spec.get("action_code"),
+        "input": str(src),
+        "input_sha256": sha256_of(src),
+        "output": None if args.check else str(dst),
+        "output_sha256": None if args.check or not dst.exists() else sha256_of(dst),
+        "target": {
+            "width_mm": mm(spec.get("target_width_mm")),
+            "height_mm": mm(spec.get("target_height_mm")),
+            "from": spec.get("target_source"),
+        },
+        "profile": profile,
+        "pages": result.pages,
+        "warnings": result.warnings,
+        "source_warnings": list(SOURCE_WARNINGS),
+        "errors": result.errors,
+        "ok": result.ok,
+    }
+
+    if args.report:
+        report_path = Path(args.report)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    print(json.dumps({k: report[k] for k in ("ok", "target", "warnings", "errors")}, indent=2))
+    if result.errors:
+        return EXIT_ERROR
+    if result.warnings:
+        return EXIT_WARNING
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
