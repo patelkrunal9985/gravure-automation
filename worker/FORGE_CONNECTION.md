@@ -347,13 +347,37 @@ Two findings from that run:
   the job again before they write it, so a row that the other worker added in
   the meantime survives.
 
+### What the second pilot showed
+
+Pass `FP-2026-0003032` (job `KG2627060203`, `FROOTOLA CHOCO GOAL .pdf`, 20 MB)
+failed in the prepress with `LimitReachedError: Array-based stream has at least
+80200070 > 75000000 output bytes`. The reason was pypdf's own limit: the
+prepress scaled the page with `add_transformation`, which parses the whole
+content stream into operators and writes it back, and that file carries about
+90 MB of content in nine array based streams.
+
+The prepress now puts the scale into a small stream in front of the original
+content instead of rebuilding it, so the artwork bytes are copied as they are
+and no content stream of any size is ever parsed. The file went through in 5
+seconds with 307 MB of memory. The pypdf limits are raised as well, because a
+gigabyte artwork has streams that are refused by the 75 MB default.
+
+Pass `FP-2026-0003033` (job `KG2627050058`, `aloo lelo kanda lelo.pdf`, 42 MB)
+then ran the whole loop for real: `Queued → Sent → Working → Done` in two
+minutes, the result `aloo lelo kanda lelo_processed.pdf` (42,169,800 bytes)
+next to the source in `Kreativ Files`, the Files row `vd00n5uqdi` with state
+`Converted` and the note `Forged from aloo lelo kanda lelo.pdf · Process
+(FP-2026-0003033)`, and the source file byte-identical and untouched. The
+demo artwork does not match the repeat of that sales order; the prepress
+reported the difference as a warning and did not distort the file.
+
 ## 7. Offline tests
 
 ```
-python scripts/test_forge_connection.py   # schema plan + worker loop (32 tests)
+python scripts/test_forge_connection.py   # schema plan + worker loop (34 tests)
 python scripts/test_forge_ui.py           # Files-tab client script in headless Edge/Chrome
-python scripts/test_forge_station.py      # prepress core + Run Script wrapper (11 tests)
-python scripts/test_forge_bridge.py       # the bridge: intake, spec fallback, file rules (10 tests)
+python scripts/test_forge_station.py      # prepress core + Run Script wrapper (14 tests)
+python scripts/test_forge_bridge.py       # the bridge: intake, spec fallback, file rules (13 tests)
 ```
 
 `test_forge_ui.py` runs the real `worker/gravure_files_tables.js` in a headless

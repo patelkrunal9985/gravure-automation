@@ -72,6 +72,67 @@ def run_prepress(args: list[str]) -> subprocess.CompletedProcess:
                           capture_output=True, text=True)
 
 
+def load_prepress_module():
+    """The prepress core as a module, so its internals can be tested."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("forge_prepress_core", PREPRESS)
+    module = importlib.util.module_from_spec(spec)
+    # dataclasses look the module up in sys.modules while the class is built
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def make_pdf_with_content(path: Path, content: bytes,
+                           width_mm: float = 210.0, height_mm: float = 178.5) -> None:
+    """A one page PDF whose content is an array of one stream."""
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, DecodedStreamObject, NameObject
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=width_mm * MM_TO_PT, height=height_mm * MM_TO_PT)
+    stream = DecodedStreamObject()
+    stream.set_data(content)
+    writer.pages[0][NameObject("/Contents")] = ArrayObject(
+        [writer._add_object(stream)])
+    with path.open("wb") as handle:
+        writer.write(handle)
+
+
+def make_pdf_with_image(path: Path, width_mm: float = 210.0,
+                         height_mm: float = 178.5) -> None:
+    """A one page PDF with a 100 x 100 pixel image in the resources."""
+    from pypdf import PdfWriter
+    from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject,
+                                NameObject, NumberObject)
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=width_mm * MM_TO_PT, height=height_mm * MM_TO_PT)
+    page = writer.pages[0]
+
+    image = DecodedStreamObject()
+    image.set_data(b"\x00" * (100 * 100))
+    image[NameObject("/Type")] = NameObject("/XObject")
+    image[NameObject("/Subtype")] = NameObject("/Image")
+    image[NameObject("/Width")] = NumberObject(100)
+    image[NameObject("/Height")] = NumberObject(100)
+    image[NameObject("/ColorSpace")] = NameObject("/DeviceGray")
+    image[NameObject("/BitsPerComponent")] = NumberObject(8)
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/XObject"): DictionaryObject({
+            NameObject("/Im1"): writer._add_object(image),
+        }),
+    })
+
+    content = DecodedStreamObject()
+    content.set_data(b"q 100 0 0 100 0 0 cm /Im1 Do Q\n")
+    page[NameObject("/Contents")] = ArrayObject([writer._add_object(content)])
+
+    with path.open("wb") as handle:
+        writer.write(handle)
+
+
 class StationTestBase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="forge-station-test-"))
@@ -220,6 +281,83 @@ class TestPrepressCore(StationTestBase):
         ])
         data = json.loads(report.read_text(encoding="utf-8"))
         self.assertTrue(any("disagrees with itself" in w for w in data["warnings"]))
+
+    def test_the_content_of_the_artwork_is_copied_not_rebuilt(self):
+        # The artwork content must survive byte for byte. A big Illustrator
+        # file cannot be parsed and written back, so the scale is put in a
+        # small stream in front of the original one.
+        from pypdf import PdfReader
+
+        source = self.tmp / "content.pdf"
+        make_pdf_with_content(source, b"1 0 0 1 10 20 cm\n0 0 100 100 re\nf\n")
+
+        spec = self.write_spec()
+        out = self.tmp / "out.pdf"
+        result = run_prepress([
+            "--input", str(source),
+            "--job-spec", str(spec),
+            "--output", str(out),
+            "--profiles", str(PROFILES),
+        ])
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        self.assertTrue(out.is_file())
+
+        pdf = PdfReader(str(out))
+        contents = pdf.pages[0].get("/Contents")
+        streams = [item.get_object().get_data()
+                   for item in (contents if isinstance(contents, list) else [contents])]
+        # the original bytes are still there, unchanged
+        self.assertTrue(any(b"0 0 100 100 re" in data for data in streams))
+        # the scale is in front and the graphics state is closed behind
+        self.assertTrue(streams[0].startswith(b"q "))
+        self.assertTrue(streams[0].rstrip().endswith(b"cm"))
+        self.assertTrue(streams[-1].strip().endswith(b"Q"))
+
+    def test_a_content_stream_that_is_too_big_is_not_read(self):
+        # The content stream of a big file is not parsed at all: the images
+        # are then collected from the resource dictionaries and the report
+        # says that the resolution could not be measured.
+        module = load_prepress_module()
+        source = self.tmp / "image.pdf"
+        make_pdf_with_image(source)
+
+        profile = {
+            "bleed_mm": 0.5,
+            "safety_margin_mm": 0.0,
+            "design_box_source": "trim",
+            "min_effective_dpi": 200,
+            "trap_profile": "gravure_film",
+        }
+        out = self.tmp / "out.pdf"
+        old_limit = module.CONTENT_WALK_LIMIT
+        module.CONTENT_WALK_LIMIT = 0
+        try:
+            result = module.prepress(source, out, self.job_spec(), profile)
+        finally:
+            module.CONTENT_WALK_LIMIT = old_limit
+
+        self.assertTrue(result.ok, result.errors)
+        self.assertTrue(out.is_file())
+        images = result.pages[0]["images"]
+        self.assertTrue(images, "the image in the resources was not found")
+        self.assertTrue(images[0].get("placement_approximated"))
+        self.assertTrue(any("resolution could not be measured" in w
+                            for w in result.warnings), result.warnings)
+
+    def test_an_artwork_over_the_profile_limit_is_refused(self):
+        module = load_prepress_module()
+        profile = {
+            "bleed_mm": 0.5,
+            "safety_margin_mm": 0.0,
+            "design_box_source": "trim",
+            "max_source_mb": 0.000001,
+        }
+        out = self.tmp / "out.pdf"
+        result = module.prepress(self.staged, out, self.job_spec(), profile)
+        self.assertFalse(result.ok)
+        self.assertFalse(out.exists())
+        self.assertTrue(any("the profile allows" in e for e in result.errors),
+                        result.errors)
 
 
 class TestStationScript(StationTestBase):

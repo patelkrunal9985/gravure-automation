@@ -175,10 +175,35 @@ class Bridge:
             raise FileExistsError(
                 f"the target already holds different content: {target}"
             )
+        self.check_free_space(source, target)
         tmp = target.with_name(target.name + ".part")
         shutil.copy2(source, tmp)
         tmp.replace(target)
         return "copied"
+
+    @staticmethod
+    def check_free_space(source: Path, target: Path) -> None:
+        """Refuse a copy that does not fit on the disk.
+
+        A gigabyte artwork is copied in pieces, but it still needs its own
+        size free on the station. The check keeps the station from filling
+        up halfway through a copy.
+        """
+        try:
+            size = source.stat().st_size
+            folder = target.parent
+            while not folder.exists() and folder.parent != folder:
+                folder = folder.parent
+            usage = shutil.disk_usage(folder)
+        except OSError:
+            return
+        # the copy itself plus room for the file that is written next to it
+        needed = int(size * 1.1) + 50 * 1024 * 1024
+        if usage.free < needed:
+            raise OSError(
+                f"not enough free space to copy {size} bytes to {target}: "
+                f"{usage.free} bytes free, {needed} bytes needed"
+            )
 
     def write_json(self, target: Path, payload: dict) -> str:
         """Writes the bridge's own scratch file (a job spec it built itself).

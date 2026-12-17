@@ -260,6 +260,28 @@ class TestFileRules(BridgeTestBase):
         again = self.make_bridge()
         self.assertIn(PASS_ID, again.state)
 
+    def test_a_copy_that_does_not_fit_is_refused(self):
+        # A gigabyte artwork needs its own size free on the station.
+        bridge = self.make_bridge()
+        big = self.tmp / "big.bin"
+        big.write_bytes(b"x" * 4096)
+        original = forge_bridge.shutil.disk_usage
+
+        def no_space(path):
+            usage = original(path)
+            return type("Usage", (), {"total": usage.total,
+                                     "used": usage.used,
+                                     "free": 1024})()
+
+        forge_bridge.shutil.disk_usage = no_space
+        try:
+            with self.assertRaises(OSError) as caught:
+                bridge.copy_verified(big, self.tmp / "copy.bin")
+        finally:
+            forge_bridge.shutil.disk_usage = original
+        self.assertIn("not enough free space", str(caught.exception))
+        self.assertFalse((self.tmp / "copy.bin").exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

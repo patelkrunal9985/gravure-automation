@@ -189,6 +189,36 @@ the station.
 Nothing is ever written over: if the outbox already holds a file with the
 same name but different content, the pass fails instead.
 
+### Big artwork (up to a gigabyte)
+
+A print artwork can easily be a gigabyte, so nothing in the chain reads a
+whole file into memory and nothing keeps a second copy of it on the disk:
+
+- **The content stream is never parsed.** The scale is put into a small
+  stream in front of the original one (`q <matrix> cm`) and the graphics
+  state is closed behind it (`Q`). The original bytes are copied as they
+  are. This also avoids the pypdf limit of 75 MB, which refused a normal
+  Illustrator file.
+- **The image resolution check skips a big content stream.** When the
+  content is bigger than 8 MB the images are collected from the resource
+  dictionaries instead. The placement is then an estimate, and the report
+  says that the resolution could not be measured instead of guessing.
+- **The pypdf limits are raised** so a stream of more than 75 MB is accepted
+  at all.
+- **The result is moved, not copied.** The prepress writes into the work
+  folder, the result is moved into the outbox and linked into the
+  Automation Engine output. A gigabyte artwork therefore needs about its own
+  size free on the station, not three times.
+- **The free space is checked** before the prepress and before every copy.
+  When the disk is too full the pass fails with the numbers instead of
+  filling the station up halfway through.
+- The pypdf reader holds the encoded streams of the file in memory while the
+  output is written, so a gigabyte artwork needs roughly one gigabyte of
+  free memory. The station has 16 GB.
+
+A file bigger than `max_source_mb` in the profile (4 GB by default) is
+refused with a clear reason instead of taking the station down.
+
 ## The workflow
 
 The live workflow is `swft/FORGE Process`, stored on the ticket server as

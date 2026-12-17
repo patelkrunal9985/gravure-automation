@@ -238,6 +238,66 @@ function Copy-Verified([string] $Source, [string] $Target) {
   throw "the outbox already holds a different file with the same name: $Target"
 }
 
+# Hands $Source to $Target without a second copy of the bytes when both are
+# on the same disk: the file is moved, or linked when the target must stay.
+# A gigabyte artwork would otherwise need three times its size on the disk.
+function Move-OrLink-Verified([string] $Source, [string] $Target) {
+  if (Test-Path -LiteralPath $Target -PathType Leaf) {
+    $a = Get-FileSha256 $Source
+    $b = Get-FileSha256 $Target
+    if ($a -eq $b) { return 'identical' }
+    throw "the outbox already holds a different file with the same name: $Target"
+  }
+  $sourceRoot = [System.IO.Path]::GetPathRoot($Source)
+  $targetRoot = [System.IO.Path]::GetPathRoot($Target)
+  if ($sourceRoot -and $targetRoot -and $sourceRoot.Equals($targetRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+    try {
+      Move-Item -LiteralPath $Source -Destination $Target -Force
+      return 'moved'
+    } catch {
+      # fall through to the link
+    }
+  }
+  Copy-Verified $Source $Target | Out-Null
+  return 'copied'
+}
+
+# Puts $Source at $Target without copying the bytes when both are on the
+# same disk: a hard link is used, which is the same file seen under a second
+# name. The source stays where it is.
+function Link-OrCopy-Verified([string] $Source, [string] $Target) {
+  if (Test-Path -LiteralPath $Target -PathType Leaf) {
+    $a = Get-FileSha256 $Source
+    $b = Get-FileSha256 $Target
+    if ($a -eq $b) { return 'identical' }
+    throw "the target already holds a different file with the same name: $Target"
+  }
+  $sourceRoot = [System.IO.Path]::GetPathRoot($Source)
+  $targetRoot = [System.IO.Path]::GetPathRoot($Target)
+  if ($sourceRoot -and $targetRoot -and $sourceRoot.Equals($targetRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+    try {
+      New-Item -ItemType HardLink -Path $Target -Value $Source -ErrorAction Stop | Out-Null
+      return 'linked'
+    } catch {
+      # fall through to the copy
+    }
+  }
+  Copy-Verified $Source $Target | Out-Null
+  return 'copied'
+}
+
+# Free space on the disk of a path, -1 when it cannot be read.
+function Get-FreeBytes([string] $Path) {
+  try {
+    $root = [System.IO.Path]::GetPathRoot($Path)
+    if (-not $root) { return -1 }
+    $drive = New-Object System.IO.DriveInfo($root)
+    return $drive.AvailableFreeSpace
+  } catch {
+    return -1
+  }
+}
+
 # ---------------------------------------------------------------------------
 # configuration
 # ---------------------------------------------------------------------------
@@ -296,6 +356,7 @@ foreach ($inputPath in $inputPaths) {
   $passId = $null
   $jobSpec = $null
   $outDir = $null
+  $workDir = $null
 
   try {
     if (-not (Test-Path -LiteralPath $inputPath -PathType Leaf)) {
@@ -407,6 +468,16 @@ foreach ($inputPath in $inputPaths) {
     $stagedResult = Join-Path $workDir $outputName
     $reportPath = Join-Path $workDir "$passId.report.json"
 
+    # A big artwork needs about its own size free on the disk of the work
+    # folder. The check keeps the station from filling up halfway through.
+    $sourceSize = (Get-Item -LiteralPath $pdfPath).Length
+    $freeBytes = Get-FreeBytes $workDir
+    $neededBytes = [int64] ($sourceSize * 1.2) + 200MB
+    if ($freeBytes -ge 0 -and $freeBytes -lt $neededBytes) {
+      throw ("the station has only {0:N0} MB free but the artwork needs about {1:N0} MB; " +
+             "the file was not processed") -f ($freeBytes / 1MB), ($neededBytes / 1MB)
+    }
+
     $prepressArgs = @(
       $PrepressScript,
       '--input', $pdfPath,
@@ -439,13 +510,13 @@ foreach ($inputPath in $inputPaths) {
 
     # hand the result to the worker
     $outboxTarget = Join-Path $outDir $outputName
-    $copyState = Copy-Verified $stagedResult $outboxTarget
+    $copyState = Move-OrLink-Verified $stagedResult $outboxTarget
     Write-ForgeLog 'outbox-written' ([ordered]@{ pass_id = $passId; file = $outputName; state = $copyState })
 
     # and make the result visible in the Automation Engine ticket
     if ($aeOutputFolder -and (Test-Path -LiteralPath $aeOutputFolder -PathType Container)) {
       try {
-        Copy-Verified $stagedResult (Join-Path $aeOutputFolder $outputName) | Out-Null
+        Link-OrCopy-Verified $outboxTarget (Join-Path $aeOutputFolder $outputName) | Out-Null
       } catch {
         Write-ForgeLog 'ae-output-copy-failed' ([ordered]@{ pass_id = $passId; reason = $_.Exception.Message })
       }
@@ -485,6 +556,16 @@ foreach ($inputPath in $inputPaths) {
     }
     $exitCode = 2
     $results += [ordered]@{ pass_id = $passId; error = $message }
+  }
+
+  # The work folder of this pass is cleaned: a half written result of a big
+  # artwork must not stay on the disk.
+  if ($workDir -and (Test-Path -LiteralPath $workDir)) {
+    try {
+      Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
+    } catch {
+      Write-ForgeLog 'work-cleanup-failed' ([ordered]@{ pass_id = $passId; reason = $_.Exception.Message })
+    }
   }
 }
 

@@ -22,6 +22,7 @@ Exit codes: 0 = ok, 1 = warning, 2 = error.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import logging
@@ -46,6 +47,37 @@ TOOL_VERSION = 1
 EXIT_OK = 0
 EXIT_WARNING = 1
 EXIT_ERROR = 2
+
+# A print artwork can easily be a gigabyte. pypdf's default limits (75 MB
+# per stream and 75 MB of decompressed data) are meant for documents that
+# arrive over the internet and would refuse a normal Illustrator file. They
+# are raised here so a big file is processed at all. The prepress itself
+# never parses a big content stream, so the raised limits do not turn into a
+# big memory use: the stream bytes are copied, not rebuilt.
+BIG_FILE_LIMITS = {
+    "maximum_declared_stream_length": 8 * 1024 * 1024 * 1024,
+    "array_based_stream_maximum_output_length": 8 * 1024 * 1024 * 1024,
+    "zlib_maximum_output_length": 8 * 1024 * 1024 * 1024,
+    "lzw_maximum_output_length": 8 * 1024 * 1024 * 1024,
+    "run_length_maximum_output_length": 8 * 1024 * 1024 * 1024,
+    "jbig2_maximum_output_length": 8 * 1024 * 1024 * 1024,
+    "image_maximum_buffer_size": 8 * 1024 * 1024 * 1024,
+    "stream_decoding_work_maximum_length": 16 * 1024 * 1024 * 1024,
+}
+
+# The content stream is only walked when it is small enough to parse in a
+# moment. A bigger one is left untouched and the images are collected from
+# the resource dictionaries instead.
+CONTENT_WALK_LIMIT = 8 * 1024 * 1024
+
+
+def _apply_big_file_limits() -> Any:
+    """Raise the pypdf limits so a gigabyte artwork is not refused."""
+    try:
+        from pypdf._configuration import apply_configuration
+    except Exception:  # pragma: no cover - depends on the pypdf version
+        return contextlib.nullcontext()
+    return apply_configuration(**BIG_FILE_LIMITS)
 
 # pypdf complains about files whose trailer size does not match the number of
 # objects. That is a note about the source file, not a failure, and it must
@@ -226,6 +258,81 @@ def _mat_mul(m: tuple[float, ...], n: tuple[float, ...]) -> tuple[float, ...]:
     )
 
 
+def _content_size(page: Any) -> int | None:
+    """The size of the page content stream as it is stored in the file.
+
+    The size is taken from the stream data that was already read, nothing is
+    decompressed, so this stays cheap even for a gigabyte file. None means
+    "unknown".
+    """
+    from pypdf.generic import ArrayObject, IndirectObject
+
+    try:
+        contents = page.get("/Contents")
+        if contents is None:
+            return 0
+        resolved = contents.get_object() if isinstance(contents, IndirectObject) else contents
+        streams = list(resolved) if isinstance(resolved, ArrayObject) else [resolved]
+        total = 0
+        for item in streams:
+            try:
+                stream = item.get_object() if isinstance(item, IndirectObject) else item
+                data = getattr(stream, "_data", None)
+                if data:
+                    total += len(data)
+                    continue
+                length = stream.get("/Length")
+                total += int(length) if length is not None else 0
+            except Exception:
+                continue
+        return total
+    except Exception:
+        return None
+
+
+def _apply_page_transform(
+    page: Any,
+    ctm: tuple[float, float, float, float, float, float],
+) -> None:
+    """Scale and move the page content without rewriting the content stream.
+
+    pypdf's own add_transformation parses the whole content stream into
+    operators and writes it back. An Illustrator file can carry an 80 MB
+    content stream and pypdf refuses to build one that big, which made the
+    pass fail with LimitReachedError.
+
+    The same result is reached by putting a small stream with the `cm`
+    operator in front of the original content and a `Q` behind it, so the
+    original bytes are never read into memory and never rewritten.
+    """
+    from pypdf.generic import ArrayObject, DecodedStreamObject, IndirectObject, NameObject
+
+    writer = page.pdf
+    contents = page.get("/Contents")
+    refs: list[Any] = []
+    if contents is not None:
+        try:
+            resolved = contents.get_object() if isinstance(contents, IndirectObject) else contents
+        except Exception:
+            resolved = None
+        if isinstance(resolved, ArrayObject):
+            refs = list(resolved)
+        elif resolved is not None:
+            refs = [contents]
+
+    matrix = b" ".join(f"{float(v):.10g}".encode("ascii") for v in ctm)
+    prefix = DecodedStreamObject()
+    prefix.set_data(b"q " + matrix + b" cm \n")
+    suffix = DecodedStreamObject()
+    suffix.set_data(b"\nQ\n")
+
+    page[NameObject("/Contents")] = ArrayObject([
+        writer._add_object(prefix),
+        *refs,
+        writer._add_object(suffix),
+    ])
+
+
 def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
     """Native and effective DPI of every image placed on the page.
 
@@ -233,6 +340,10 @@ def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
     an image XObject gives the placement size, so the effective resolution
     after our own scaling can be reported honestly. Form XObjects are opened
     and walked as well, because Illustrator artwork keeps its images there.
+
+    A file whose content stream is too big to parse is not skipped: the image
+    XObjects are then collected from the resource dictionaries, which gives an
+    approximate placement but still shows the resolution of the artwork.
     """
     out: list[dict[str, Any]] = []
     try:
@@ -248,7 +359,7 @@ def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
         except Exception:
             return {}
 
-    def record(xobj: Any, label: str, ctm: tuple[float, ...]) -> None:
+    def record(xobj: Any, label: str, ctm: tuple[float, ...], approximate: bool = False) -> None:
         px_w = float(xobj.get("/Width") or 0)
         px_h = float(xobj.get("/Height") or 0)
         if px_w <= 0 or px_h <= 0:
@@ -257,17 +368,45 @@ def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
         placed_h = math.hypot(ctm[2], ctm[3]) * page_scale
         dpi_x = px_w / (placed_w / 72.0) if placed_w > 0 else 0.0
         dpi_y = px_h / (placed_h / 72.0) if placed_h > 0 else 0.0
-        out.append(
-            {
-                "xobject": label,
-                "pixels": [int(px_w), int(px_h)],
-                "placed_mm": [
-                    round(placed_w * PT_TO_MM, 2),
-                    round(placed_h * PT_TO_MM, 2),
-                ],
-                "effective_dpi": [round(dpi_x, 1), round(dpi_y, 1)],
-            }
-        )
+        entry = {
+            "xobject": label,
+            "pixels": [int(px_w), int(px_h)],
+            "placed_mm": [
+                round(placed_w * PT_TO_MM, 2),
+                round(placed_h * PT_TO_MM, 2),
+            ],
+            "effective_dpi": [round(dpi_x, 1), round(dpi_y, 1)],
+        }
+        if approximate:
+            entry["placement_approximated"] = True
+        out.append(entry)
+
+    def scan_resources(res: Any, depth: int, seen: set[int], label: str) -> None:
+        """Collect the images from the resource dictionaries.
+
+        The placement of an image is unknown when the content stream cannot
+        be walked, so the image is assumed to be placed at its intrinsic size
+        (one unit is one point). The resolution is then an estimate, and the
+        report says so.
+        """
+        if depth > 6 or res is None:
+            return
+        xobjects = xobjects_of(res)
+        for name in xobjects:
+            try:
+                xobj = xobjects[name].get_object()
+            except Exception:
+                continue
+            marker = id(xobj)
+            if marker in seen:
+                continue
+            subtype = str(xobj.get("/Subtype") or "")
+            if subtype == "/Image":
+                record(xobj, f"{label}{name}", (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), approximate=True)
+            elif subtype == "/Form":
+                form_res = xobj.get("/Resources")
+                form_res = form_res.get_object() if form_res is not None else res
+                scan_resources(form_res, depth + 1, seen | {marker}, f"{label}{name}/")
 
     def walk(
         stream_obj: Any,
@@ -336,11 +475,20 @@ def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
             except Exception:
                 continue
 
+    # A content stream that is too big to parse is not read into memory at
+    # all: the images are then collected from the resource dictionaries.
+    content_size = _content_size(page)
+    if content_size is not None and content_size > CONTENT_WALK_LIMIT:
+        scan_resources(resources, 0, set(), "")
+        return out
+
     try:
         contents = page.get_contents()
     except Exception:
         contents = None
     walk(contents, resources, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), 0, set(), "")
+    if not out:
+        scan_resources(resources, 0, set(), "")
     return out
 
 
@@ -371,6 +519,15 @@ def prepress(
 
     for check in spec.get("job_checks") or []:
         result.warnings.append(f"the job record disagrees with itself: {check}")
+
+    source_size = src.stat().st_size if src.exists() else 0
+    max_source_mb = mm(profile.get("max_source_mb")) or 4096.0
+    if source_size > max_source_mb * 1024 * 1024:
+        result.errors.append(
+            f"the artwork is {source_size / 1024 / 1024:.0f} MB and the profile allows "
+            f"{max_source_mb:.0f} MB; the file is not processed"
+        )
+        return result
 
     reader = PdfReader(str(src))
     if reader.is_encrypted:
@@ -480,7 +637,18 @@ def prepress(
         page_info["images"] = images
         min_dpi = mm(profile.get("min_effective_dpi")) or 0.0
         if min_dpi > 0:
-            values = [dpi for image in images for dpi in image["effective_dpi"] if dpi > 0]
+            # an approximated placement says nothing about the real
+            # resolution, so it is not used for the check
+            values = [dpi for image in images
+                      for dpi in image["effective_dpi"]
+                      if dpi > 0 and not image.get("placement_approximated")]
+            if images and not values:
+                page_info["resolution_measured"] = False
+                result.warnings.append(
+                    f"page {index + 1}: the image resolution could not be measured "
+                    f"(the content stream is too big to read), so the check against the "
+                    f"{min_dpi:.0f} dpi of the profile was not made"
+                )
             if values:
                 lowest = min(values)
                 page_info["lowest_effective_dpi"] = lowest
@@ -492,7 +660,10 @@ def prepress(
                     )
 
         if not check_only:
-            page.add_transformation((scale, 0.0, 0.0, scale, offset_x, offset_y))
+            # The artwork is scaled and moved with a small content stream in
+            # front of the original one, so the original bytes are never
+            # rewritten. A gigabyte file therefore costs no extra memory.
+            _apply_page_transform(page, (scale, 0.0, 0.0, scale, offset_x, offset_y))
 
             trim_left = safety_pt + bleed_pt
             trim_bottom = safety_pt + bleed_pt
@@ -614,7 +785,8 @@ def main(argv: list[str]) -> int:
     else:
         dst = Path(args.output)
 
-    result = prepress(src, dst, spec, profile, check_only=args.check)
+    with _apply_big_file_limits():
+        result = prepress(src, dst, spec, profile, check_only=args.check)
 
     report = {
         "tool": TOOL,
@@ -625,6 +797,7 @@ def main(argv: list[str]) -> int:
         "customer": spec.get("customer"),
         "action_code": spec.get("action_code"),
         "input": str(src),
+        "input_bytes": src.stat().st_size if src.exists() else 0,
         "input_sha256": sha256_of(src),
         "output": None if args.check else str(dst),
         "output_sha256": None if args.check or not dst.exists() else sha256_of(dst),
