@@ -81,9 +81,30 @@ $repoRoot = Split-Path -Parent $SourceRoot
 $sharedSpec = Join-Path $repoRoot 'worker\forge_job_spec.py'
 if (Test-Path -LiteralPath $sharedSpec -PathType Leaf) {
   Install-File $sharedSpec (Join-Path $bridgeDir 'forge_job_spec.py')
-}
-else {
+}else {
   Write-Warning "the shared job spec builder is missing: $sharedSpec"
+}
+
+# The launcher is Java: it is compiled with the compiler that ships with the
+# engine (there is no JDK on this box) and put into the launcher folder of the
+# bridge.
+$launcherSource = Join-Path $repoRoot 'ae\ForgeWorkflowLauncher.java'
+$engineClasses = 'C:\Esko\bg_prog_fastservercltnt_v222\classes'
+$ecj = Join-Path $engineClasses 'ecj\ecj.jar'
+$java = 'C:\Esko\bg_prog_fastserver_v222\jre_x64\bin\java.exe'
+$launcherOut = Join-Path $bridgeDir 'launcher'
+if ((Test-Path -LiteralPath $launcherSource -PathType Leaf) -and
+    (Test-Path -LiteralPath $ecj -PathType Leaf) -and
+    (Test-Path -LiteralPath $java -PathType Leaf)) {
+  & $java -jar $ecj -1.8 -cp "$engineClasses\bgclient.jar;$engineClasses\bgtypes.jar" `
+    -d $launcherOut $launcherSource
+  if ($LASTEXITCODE -eq 0) {
+    Write-Host "compiled the workflow launcher into $launcherOut"
+  } else {
+    Write-Warning 'the workflow launcher could not be compiled'
+  }
+} else {
+  Write-Warning "the workflow launcher was not compiled (missing source or compiler)"
 }
 
 $logDir = Join-Path $gravureDir 'log'
