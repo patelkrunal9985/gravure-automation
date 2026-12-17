@@ -942,14 +942,23 @@ class ForgeProcessor:
         result_state = action.result_state if action.result_state in RESULT_STATES else "Converted"
 
         new_rows: list[dict] = []
+        patches: list[dict] = []
         for d in plans:
-            existing = next((f for f in files
-                             if _norm(f.get("full_path") or "") == _norm(d["target"])
-                             and _s(f, "state") != "Superseded"
-                             and f.get("name")), None)
+            existing = self._find_row(files, d["target"])
             if existing:
                 d["row"] = existing["name"]
                 d["row_reused"] = True
+                if self._row_state(existing) == "Manual":
+                    # The row was found on the NAS by the discovery worker.
+                    # Forge produced this file, so the row carries the result
+                    # state of the action and the Forge note.
+                    patched = dict(existing)
+                    patched["state"] = result_state
+                    patched["uploaded_by"] = "Forge"
+                    patched["uploaded_on"] = _now()
+                    patched["note"] = (f"Forged from {src_filename} · "
+                                       f"{action.label} ({name})")[:NOTE_MAX]
+                    patches.append(patched)
                 continue
             d["_new_row"] = {
                 "filename": d["final"],
@@ -971,8 +980,33 @@ class ForgeProcessor:
             new_rows.append(d)
 
         if new_rows:
+            # The discovery worker scans the NAS every minute and can add a row
+            # at the same time. The list that is written must be the current
+            # one, otherwise a row that was added in the meantime is lost.
+            try:
+                fresh = self.erp.get_doc("Gravure Job", job_name) or {}
+                fresh_files = [dict(f) for f in (fresh.get("files") or [])]
+            except ErpError:
+                fresh_files = []
+            if fresh_files:
+                files = fresh_files
+                still_new = []
+                for d in new_rows:
+                    existing = self._find_row(files, d["target"])
+                    if existing:
+                        d["row"] = existing["name"]
+                        d["row_reused"] = True
+                        continue
+                    still_new.append(d)
+                new_rows = still_new
+
+        if patches or new_rows:
             # Same pattern the worker uses for discovery: append rows to the
             # job's child table with one update, never insert orphans.
+            patched_names = {f.get("name") for f in patches}
+            files = [patch for patch in patches
+                     if patch.get("name") in patched_names] + [
+                f for f in files if f.get("name") not in patched_names]
             try:
                 updated = self.erp.update(
                     "Gravure Job", job_name,
@@ -988,26 +1022,12 @@ class ForgeProcessor:
                     raise ErpError(exc.status, "files are on the NAS and were sent to ERP, "
                                                f"but the job could not be re-read: {exc.message}") from exc
             for d in new_rows:
-                match = next(
-                    (f for f in saved
-                     if f.get("name")
-                     and _norm(f.get("full_path") or "") == _norm(d["target"])
-                     and _s(f, "state") != "Superseded"),
-                    None,
-                )
+                match = self._find_row(saved, d["target"])
                 if match is None:
-                    try:
-                        saved = (self.erp.get_doc("Gravure Job", job_name) or {}).get("files") or []
-                    except ErpError as exc:
-                        raise ErpError(exc.status, "files are on the NAS but the saved ERP "
-                                                   f"rows could not be confirmed: {exc.message}") from exc
-                    match = next(
-                        (f for f in saved
-                         if f.get("name")
-                         and _norm(f.get("full_path") or "") == _norm(d["target"])
-                         and _s(f, "state") != "Superseded"),
-                        None,
-                    )
+                    # Another worker wrote the job between our read and our
+                    # write, so our row was dropped. Merge and write again.
+                    saved = self._write_missing_rows(job_name, new_rows, saved)
+                    match = self._find_row(saved, d["target"])
                 if match is None:
                     raise ErpError(500, f"ERP did not return a row id for {d['final']}")
                 d["row"] = match["name"]
@@ -1049,6 +1069,47 @@ class ForgeProcessor:
         log(f"  DONE  {name} {job_name}: {action.label} -> {primary['final']} "
             f"({primary['size']} bytes, sha {primary['sha256'][:12]})")
         return "finished"
+
+    @staticmethod
+    def _find_row(files: list, target: Path) -> dict | None:
+        """The Files row that already describes this path, if there is one."""
+        return next((f for f in files
+                     if _norm(f.get("full_path") or "") == _norm(target)
+                     and _s(f, "state") != "Superseded"
+                     and f.get("name")), None)
+
+    def _write_missing_rows(self, job_name: str, new_rows: list, saved: list) -> list:
+        """Writes the rows that are still missing and returns the current list.
+
+        The NAS discovery writes the same job from its own container, so a row
+        can be added or dropped between our read and our write. Every attempt
+        therefore writes only the rows that are still missing and reads the
+        job again, so a row that was added in the meantime is never lost.
+        """
+        for _ in range(3):
+            missing = [d for d in new_rows
+                       if not self._find_row(saved, d["target"]) and d.get("_new_row")]
+            if not missing:
+                return saved
+            try:
+                updated = self.erp.update(
+                    "Gravure Job", job_name,
+                    {"files": saved + [d["_new_row"] for d in missing]})
+            except ErpError as exc:
+                raise ErpError(exc.status, f"files are on the NAS but registering them "
+                                           f"in ERP failed: {exc.message}") from exc
+            saved = updated.get("files") if isinstance(updated, dict) else None
+            if not isinstance(saved, list):
+                try:
+                    saved = (self.erp.get_doc("Gravure Job", job_name) or {}).get("files") or []
+                except ErpError as exc:
+                    raise ErpError(exc.status, "files are on the NAS and were sent to ERP, "
+                                               f"but the job could not be re-read: {exc.message}") from exc
+        return saved
+
+    @staticmethod
+    def _row_state(row: dict) -> str:
+        return _s(row, "state")
 
     @staticmethod
     def _place_output(src: Path, target: Path, expected_sha: str) -> None:

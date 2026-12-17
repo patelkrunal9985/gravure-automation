@@ -75,6 +75,9 @@ class FakeErp:
         self.calls = []
         self.fail_next_job_update = False
         self._row_seq = 0
+        # optional hook: called before every Gravure Job read, so a test can
+        # let another worker write the job at the same time
+        self.on_job_get = None
 
     # -- queries ---------------------------------------------------------------
 
@@ -117,6 +120,8 @@ class FakeErp:
         if doctype == "Gravure Job":
             if name not in self.jobs:
                 raise ErpError(404, f"Gravure Job {name} not found")
+            if self.on_job_get:
+                self.on_job_get(self, name)
             return copy.deepcopy(self.jobs[name])
         if doctype == "Forge Pass":
             if name not in self.passes:
@@ -397,6 +402,85 @@ class TestForgeHappyPath(ForgeTestBase):
         self.assertIn("graphics_prepared.pdf", stages[0]["log"])
         # Staging cleaned: inbox copy, outbox output and markers are gone.
         self.assertEqual(self.staged_entries(), [])
+
+    def test_a_row_the_discovery_worker_found_is_reused_and_marked_converted(self):
+        # The NAS discovery worker finds the output on the share and adds a
+        # Manual row before Forge registers its own row.
+        dest = self.kreativ / "graphics_prepared.pdf"
+        self.erp.jobs[self.job_name]["files"].append({
+            "name": "row_discovered",
+            "filename": "graphics_prepared.pdf",
+            "role": "Kreativ",
+            "state": "Manual",
+            "size": "0",
+            "sha256": "",
+            "full_path": str(dest),
+            "version": 1,
+            "subfolder": "Kreativ Files",
+            "uploaded_by": "UNKNOWN",
+            "uploaded_on": "2026-12-17 09:00:00",
+            "erp_file": "",
+            "attempts": 0,
+            "error": "",
+            "note": "Found on NAS (not uploaded through ERP).",
+        })
+        self.poll()
+        out = b"%PDF-1.4 forged output\n"
+        self.station_output(out)
+        self.poll()
+
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Done")
+        # the row that was already there is reused, no second row is added
+        self.assertEqual(row["output_row"], "row_discovered")
+        files = self.erp.jobs[self.job_name]["files"]
+        self.assertEqual(len(files), 2)
+        reused = next(f for f in files if f.get("name") == "row_discovered")
+        self.assertEqual(reused["state"], "Converted")
+        self.assertEqual(reused["uploaded_by"], "Forge")
+        self.assertIn("Forged from graphics.pdf", reused["note"])
+
+    def test_a_row_that_appears_while_the_pass_runs_is_not_lost(self):
+        # The NAS discovery worker writes the job at the same time as Forge.
+        # Its row must survive the write of the Forge worker.
+        reads = {"n": 0}
+
+        def other_worker(erp, name):
+            reads["n"] += 1
+            if reads["n"] != 2:
+                return
+            rows = list(erp.jobs[name]["files"])
+            rows.append({
+                "name": "row_other_worker",
+                "filename": "other.pdf",
+                "role": "Kreativ",
+                "state": "Manual",
+                "size": "1",
+                "sha256": "x",
+                "full_path": str(self.kreativ / "other.pdf"),
+                "version": 1,
+                "subfolder": "Kreativ Files",
+                "uploaded_by": "UNKNOWN",
+                "uploaded_on": "2026-12-17 09:00:00",
+                "erp_file": "",
+                "attempts": 0,
+                "error": "",
+                "note": "Found on NAS (not uploaded through ERP).",
+            })
+            erp.jobs[name]["files"] = rows
+
+        self.erp.on_job_get = other_worker
+        self.poll()
+        out = b"%PDF-1.4 forged output\n"
+        self.station_output(out)
+        self.poll()
+
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Done")
+        files = self.erp.jobs[self.job_name]["files"]
+        names = [f.get("name") for f in files]
+        self.assertIn("row_other_worker", names)
+        self.assertIn(row["output_row"], names)
 
     def test_job_spec_is_written_next_to_the_staged_file(self):
         result = self.poll()

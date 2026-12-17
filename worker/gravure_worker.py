@@ -890,7 +890,22 @@ class Worker:
             if new_rows or refreshed or requested:
                 payload = {}
                 if new_rows or refreshed:
-                    payload["files"] = _merge_refreshed(files, refreshed) + new_rows
+                    # The Forge worker can add a row at the same time. The list
+                    # that is written must be the current one, otherwise a row
+                    # that was added in the meantime is lost.
+                    current_files = files
+                    try:
+                        current = self.erp.get_doc("Gravure Job", name) or {}
+                        fresh = [dict(f) for f in (current.get("files") or [])]
+                        if fresh:
+                            current_files = fresh
+                    except ErpError:
+                        pass
+                    merged = _merge_refreshed(current_files, refreshed)
+                    known = {_norm_path(r.get("full_path") or "") for r in merged}
+                    merged += [r for r in new_rows
+                               if _norm_path(r.get("full_path") or "") not in known]
+                    payload["files"] = merged
                 if requested:
                     payload["scan_requested"] = 0
                 try:

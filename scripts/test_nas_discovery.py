@@ -4,6 +4,7 @@ Uses a temp folder that mimics a job folder. No ERP and no NAS required.
 Run:  py scripts/test_nas_discovery.py
 """
 
+import copy
 import hashlib
 import os
 import sys
@@ -247,6 +248,51 @@ def main():
             row_after = next(r for r in payloads[-1]["files"] if r["name"] == "row_stale")
             check("ERP got the real hash", row_after["sha256"] == settled_sha)
         check("no workflow action for an already-received job", fake3.actions == [])
+
+        print("\n= 10. A row that Forge adds meanwhile is not dropped")
+        # The Forge worker writes a row for the file it produced while the
+        # scanner was reading the job. The scanner must not drop that row and
+        # must not add a second row for the same file.
+        forged = cust / "forged.pdf"
+        forged.write_bytes(b"FORGED")
+        old = time.time() - 3600
+        os.utime(forged, (old, old))
+
+        class RacingErp(FakeErp):
+            def __init__(self, jobs, docs):
+                super().__init__(jobs, docs)
+                self.reads = 0
+
+            def get_doc(self, doctype, name):
+                doc = copy.deepcopy(self.docs[name])
+                self.reads += 1
+                if self.reads > 1:
+                    # the Forge row is there now
+                    doc["files"].append({
+                        "name": "row_forge", "filename": "forged.pdf",
+                        "state": "Converted", "full_path": str(forged),
+                        "sha256": sha(b"FORGED"), "size": "6",
+                    })
+                return doc
+
+        racing = RacingErp(
+            jobs=[{"name": "JOB", "job_folder": str(job), "scan_requested": 0}],
+            docs={"JOB": {"name": "JOB", "files": list(base_files), "scan_requested": 0,
+                          "workflow_state": "Prepress", "stages": []}},
+        )
+        w4 = gw.Worker(racing, root)
+        w4.discover_manual_files()
+        payloads = [u[2] for u in racing.updates if "files" in u[2]]
+        check("discovery wrote the files list", len(payloads) >= 1,
+              str(len(racing.updates)))
+        if payloads:
+            written = payloads[-1]["files"]
+            names = [r.get("name") for r in written]
+            check("the Forge row survived", "row_forge" in names, str(names))
+            check("no second row for the same file",
+                  sum(1 for r in written
+                      if r.get("full_path") == str(forged)) == 1,
+                  str(written))
 
     print(f"\n{'ALL PASSED' if not fail else str(fail) + ' FAILED'}")
     return 1 if fail else 0
