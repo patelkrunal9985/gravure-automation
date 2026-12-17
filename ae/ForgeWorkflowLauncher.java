@@ -71,11 +71,13 @@ public class ForgeWorkflowLauncher {
         else {
             // The native helper that turns a local path into a BG_TURL is not
             // available outside the engine, so the file URL is built here.
+            // The path is percent encoded: a name with a space (or any other
+            // reserved character) would otherwise break the URL parser.
             String path = inputFile.replace('\\', '/');
             if (path.length() > 1 && path.charAt(1) == ':') {
                 path = "/" + path;
             }
-            url = new BG_TURL("file://" + path);
+            url = new BG_TURL("file://" + encodePath(path));
         }
         System.out.println("input     : " + url);
 
@@ -112,5 +114,35 @@ public class ForgeWorkflowLauncher {
             System.out.println("the task did not end in time");
             System.exit(1);
         }
+    }
+
+    /**
+     * Percent encodes a file path for a file:// URL.
+     *
+     * The letters, digits and the separators are kept, everything else is
+     * written as its UTF-8 bytes in %xx form. The drive letter colon is
+     * encoded as well, which is the form the engine itself uses.
+     */
+    private static String encodePath(String path) {
+        StringBuilder out = new StringBuilder();
+        byte[] bytes = path.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        for (byte raw : bytes) {
+            int value = raw & 0xff;
+            char c = (char) value;
+            boolean plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9')
+                    || c == '/' || c == '-' || c == '_' || c == '.' || c == '~';
+            if (plain) {
+                out.append(c);
+            } else {
+                out.append('%');
+                String hex = Integer.toHexString(value);
+                if (hex.length() < 2) {
+                    out.append('0');
+                }
+                out.append(hex);
+            }
+        }
+        return out.toString();
     }
 }
