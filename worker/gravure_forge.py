@@ -68,8 +68,9 @@ from gravure_worker import (  # noqa: E402
     safe_filename,
     sha256_file,
 )
+import forge_ticket  # noqa: E402
 
-FORGE_VERSION = "1.0"
+FORGE_VERSION = "1.1"
 PASS_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,40}$")
 ACTION_CODE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
 
@@ -607,6 +608,11 @@ class ForgeProcessor:
 
         info = self._resolve_source(cfg, p)
 
+        # Build the sidecar parameter ticket in memory BEFORE anything is
+        # staged: if the Sales Order cannot be read the pass fails here, still
+        # Queued, with an empty inbox.
+        ticket_xml = self._build_ticket(p, action, info)
+
         in_dir = cfg.inbox / action.code
         out_dir = cfg.outbox / action.code
         try:
@@ -651,13 +657,15 @@ class ForgeProcessor:
         spec_path = in_dir / f"{name}.job.json"
         spec_tmp = cfg.inbox / ".tmp" / f".{name}.job.json.{uuid.uuid4().hex[:8]}"
         try:
-            # the spec is in place before the artwork appears, so the station
-            # never sees a file without its job
+            # the spec and the ticket are in place before the artwork appears,
+            # so the station never sees a file without its job
             with open(spec_tmp, "w", encoding="utf-8") as spec_fh:
                 json.dump(spec, spec_fh, indent=2, ensure_ascii=False)
                 spec_fh.flush()
                 os.fsync(spec_fh.fileno())
             os.replace(spec_tmp, spec_path)
+
+            ticket_path = self._write_ticket(cfg, action, name, ticket_xml)
 
             with open(info["path"], "rb") as src_fh, open(tmp, "wb") as out_fh:
                 shutil.copyfileobj(src_fh, out_fh, 1024 * 1024)
@@ -678,8 +686,58 @@ class ForgeProcessor:
                 pass
 
         log(f"  SENT  {name} {info['filename']} -> {action.code}/ "
-            f"({info['size']} bytes, sha {info['sha256'][:12]})")
+            f"({info['size']} bytes, sha {info['sha256'][:12]}) + {ticket_path.name}")
         return "submitted"
+
+    # -- sidecar parameter ticket ---------------------------------------------
+
+    def _build_ticket(self, p: dict, action: ForgeAction, info: dict) -> str:
+        """Render <pass>__ticket.xml from the job's Sales Order, in memory."""
+        job_name = _s(p, "job")
+        try:
+            so_name, so_doc = forge_ticket.sales_order_for_job(self.erp, job_name)
+            return forge_ticket.build_ticket_xml(
+                pass_name=_s(p, "name"),
+                job_name=job_name,
+                sales_order_name=so_name,
+                so_doc=so_doc,
+                source_filename=info["filename"],
+                source_sha256=info["sha256"],
+                source_size=info["size"],
+                action_code=action.code,
+                action_label=action.label,
+                generated_on=_now(),
+                worker_version=FORGE_VERSION,
+            )
+        except forge_ticket.TicketError as exc:
+            raise PassFailure(STATUS_FAILED, str(exc)) from exc
+
+    @staticmethod
+    def _write_ticket(cfg: ForgeConfig, action: ForgeAction, pass_name: str,
+                      xml_text: str) -> Path:
+        """Write the sidecar ticket next to the artwork, atomically.
+
+        Cleaned up with the pass's other staging files (the cleanup rule
+        matches the <pass>__ prefix, so no extra case is needed).
+        """
+        target = cfg.inbox / action.code / forge_ticket.ticket_name(pass_name)
+        tmp = cfg.inbox / ".tmp" / f".{target.name}.{uuid.uuid4().hex[:8]}"
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(xml_text)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, target)
+        except OSError as exc:
+            raise PassFailure(STATUS_FAILED,
+                              f"could not write the Forge ticket: {exc}") from exc
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+        return target
 
     # -- monitor ---------------------------------------------------------------
 

@@ -63,6 +63,11 @@ except ImportError:  # pragma: no cover
 PASS_RE = re.compile(r"^(?P<pass>[A-Za-z]{2,4}-\d{4}-\d{6,})__(?P<name>.+)$")
 ARTIFACT_RE = re.compile(r"^(?P<pass>[A-Za-z]{2,4}-\d{4}-\d{6,})")
 
+# The station processes PDF and CDR only. Everything else in the inbox is a
+# sidecar and is never launched as artwork.
+ARTIFACT_SUFFIXES = (".pdf", ".cdr")
+SIDECAR_SUFFIXES = (".job.json", ".ticket.xml")
+
 
 def now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -256,17 +261,24 @@ class Bridge:
             return found
         for action_dir in sorted(p for p in self.nas_inbox.iterdir() if p.is_dir()):
             for item in sorted(action_dir.iterdir()):
-                if not item.is_file() or item.name.endswith(".job.json"):
+                if not item.is_file():
+                    continue
+                if item.name.endswith(SIDECAR_SUFFIXES):
+                    # a sidecar belongs to its pass, it is not artwork
                     continue
                 match = PASS_RE.match(item.name)
                 if not match:
                     continue
+                if not item.name.lower().endswith(ARTIFACT_SUFFIXES):
+                    # the station only processes PDF and CDR; anything else in
+                    # the inbox is not artwork
+                    continue
                 pass_id = match.group("pass")
                 if pass_id in self.state:
                     continue
-                spec = action_dir / f"{pass_id}.job.json"
-                if spec.is_file():
-                    found.append((action_dir.name, pass_id, item, spec))
+                sidecars = self.pass_sidecars(action_dir, pass_id)
+                if any(s.name.endswith(".job.json") for s in sidecars):
+                    found.append((action_dir.name, pass_id, item, sidecars))
                     continue
                 if not self.erp_fallback_enabled:
                     # the worker writes the spec right after the file, so this
@@ -279,20 +291,33 @@ class Bridge:
                 if age < self.erp_grace_seconds:
                     # give the worker time to write its own spec
                     continue
-                found.append((action_dir.name, pass_id, item, None))
+                found.append((action_dir.name, pass_id, item, sidecars))
+        return found
+
+    @staticmethod
+    def pass_sidecars(action_dir: Path, pass_id: str) -> list:
+        """The sidecar files of a pass: the job spec and the parameter ticket."""
+        found = []
+        for name in (f"{pass_id}.job.json", f"{pass_id}__ticket.xml"):
+            candidate = action_dir / name
+            if candidate.is_file():
+                found.append(candidate)
         return found
 
     def intake(self) -> None:
-        for action, pass_id, staged, spec in self.staged_files():
+        for action, pass_id, staged, sidecars in self.staged_files():
             target_dir = self.local_inbox / action
             target_dir.mkdir(parents=True, exist_ok=True)
             local_file = target_dir / staged.name
             local_spec = target_dir / f"{pass_id}.job.json"
             try:
                 self.copy_verified(staged, local_file)
-                if spec is not None:
-                    self.copy_verified(spec, local_spec)
-                else:
+                has_spec = False
+                for sidecar in sidecars:
+                    self.copy_verified(sidecar, target_dir / sidecar.name)
+                    if sidecar.name.endswith(".job.json"):
+                        has_spec = True
+                if not has_spec:
                     # the worker runs an older build and writes no spec, so the
                     # bridge reads the job from ERPNext itself (read only)
                     self.write_json(local_spec, self.build_spec(pass_id, action, staged))
@@ -312,7 +337,7 @@ class Bridge:
                 "updated": now(),
             }
             self.log("intake", pass_id=pass_id, action=action, file=staged.name,
-                     spec=spec.name if spec is not None else "built from ERPNext")
+                     sidecars=[s.name for s in sidecars] or "built from ERPNext")
             self._save_state()
 
     # ------------------------------------------------------------------ launch
@@ -450,15 +475,19 @@ class Bridge:
         if self.keep_local_files:
             return
         action = record.get("action", "")
-        local_file = self.local_inbox / action / record.get("source", "")
-        local_spec = self.local_inbox / action / f"{pass_id}.job.json"
+        in_dir = self.local_inbox / action
         out_dir = self.local_outbox / action
-        for path in (local_file, local_spec):
-            try:
-                if path.is_file():
-                    path.unlink()
-            except OSError:
-                pass
+        # everything the bridge copied for this pass: the artwork, the job spec
+        # and the parameter ticket
+        try:
+            if in_dir.is_dir():
+                for item in in_dir.iterdir():
+                    if not item.is_file():
+                        continue
+                    if item.name == f"{pass_id}.job.json" or item.name.startswith(f"{pass_id}__"):
+                        item.unlink()
+        except OSError:
+            pass
         try:
             if out_dir.is_dir():
                 for item in out_dir.iterdir():

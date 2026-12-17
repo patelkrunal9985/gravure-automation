@@ -130,13 +130,45 @@ class TestIntake(BridgeTestBase):
         found = bridge.staged_files()
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0][1], PASS_ID)
-        self.assertEqual(found[0][3], spec)
+        self.assertEqual([s.name for s in found[0][3]], [spec.name])
 
         bridge.intake()
         local = bridge.local_inbox / "process" / STAGED_NAME
         self.assertTrue(local.is_file())
         self.assertTrue((bridge.local_inbox / "process" / f"{PASS_ID}.job.json").is_file())
         self.assertEqual(bridge.state[PASS_ID]["state"], "staged")
+
+    def test_the_parameter_ticket_is_copied_but_never_launched(self):
+        spec = self.nas_inbox / "process" / f"{PASS_ID}.job.json"
+        spec.write_text(json.dumps({"pass_id": PASS_ID, "action_code": "process"}),
+                        encoding="utf-8")
+        ticket = self.nas_inbox / "process" / f"{PASS_ID}__ticket.xml"
+        ticket.write_text("<forge-ticket/>", encoding="utf-8")
+
+        bridge = self.make_bridge(fallback=False)
+        found = bridge.staged_files()
+        # only the artwork is a candidate; the ticket is a sidecar
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0][2], self.staged)
+
+        bridge.intake()
+        local_dir = bridge.local_inbox / "process"
+        self.assertTrue((local_dir / STAGED_NAME).is_file())
+        self.assertTrue((local_dir / f"{PASS_ID}.job.json").is_file())
+        self.assertTrue((local_dir / f"{PASS_ID}__ticket.xml").is_file())
+
+        # and the local copies are gone after the delivery
+        bridge.state[PASS_ID]["state"] = "delivered"
+        bridge.cleanup(PASS_ID, bridge.state[PASS_ID])
+        self.assertFalse((local_dir / STAGED_NAME).exists())
+        self.assertFalse((local_dir / f"{PASS_ID}.job.json").exists())
+        self.assertFalse((local_dir / f"{PASS_ID}__ticket.xml").exists())
+
+    def test_a_non_artwork_file_is_ignored(self):
+        note = self.nas_inbox / "process" / f"{PASS_ID}__notes.txt"
+        note.write_text("not artwork", encoding="utf-8")
+        bridge = self.make_bridge(fallback=False)
+        self.assertEqual(bridge.staged_files(), [])
 
     def test_the_fallback_waits_for_the_grace_period(self):
         bridge = self.make_bridge(fallback=True, grace=120)
@@ -149,7 +181,7 @@ class TestIntake(BridgeTestBase):
         bridge._erp = FakeErp()
         found = bridge.staged_files()
         self.assertEqual(len(found), 1)
-        self.assertIsNone(found[0][3])
+        self.assertEqual(found[0][3], [])
 
         bridge.intake()
         local_spec = bridge.local_inbox / "process" / f"{PASS_ID}.job.json"

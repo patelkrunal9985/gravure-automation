@@ -352,7 +352,83 @@ python scripts/test_forge_bridge.py       # the bridge: intake, spec fallback, f
 browser with a small ERPNext stub (skips the browser test if no Chromium/Edge is
 installed). No ERP, NAS or station is contacted by any of the tests.
 
-## 8. Open items before live use
+## 8. Field lengths and stale Manual fingerprints
+
+- `Forge Pass.source_path` and `output_path` are **length 300** (set live on
+  2026-12-17). Frappe's `Data` default of 140 truncated real job paths, e.g.
+  `.../SHRESAV PLASTIC PRIVTAE LIMITED/URBAN BOOM SOFT DRINKS 500ml/Kreativ Files/...`.
+  `build_forge_connection.py` carries the same length, but it only *creates*
+  DocTypes — it skips ones that already exist, so an existing site needs the
+  length changed directly on the DocType.
+- **Mid-copy fingerprints (fixed in worker 1.6).** A file being copied onto the
+  share has a *current* mtime, so a scan could hash it half-written; the row then
+  kept that partial SHA-256 forever and every Forge pass failed with "source file
+  on the NAS does not match the SHA-256 recorded in ERP". Two changes:
+  1. `DISCOVERY_MIN_AGE_SECONDS = 30` — files with a very recent mtime are
+     skipped as still-in-flight and picked up on a later scan, once the copy has
+     finished and the source mtime has been restored.
+  2. `refresh_manual_fingerprints()` — existing `Manual` rows are re-read when
+     size or mtime changed, and `sha256` / `size` / `uploaded_on` are corrected
+     in ERP. Rows whose size **and** mtime both still match are trusted without
+     re-reading (deliberate trade-off: no re-hashing every file every scan).
+     `Received` rows are never rewritten by a scan, and a missing file never
+     deletes a row.
+  Rows broken *before* 1.6 can be repaired once with
+  `scripts/fix_stale_manual_hash.py` (dry run first): it re-reads the real file
+  and rewrites `sha256` / `size` / `uploaded_on` on that one row. Nothing on the
+  NAS is modified.
+
+## 9. Sidecar parameter ticket (worker 1.1)
+
+Every submit now stages **three** files into the inbox action folder:
+
+```
+FP-2026-0003030__<source filename>     the artwork (unchanged)
+FP-2026-0003030.job.json              the job spec (repeat, profile hints)
+FP-2026-0003030__ticket.xml            the Sales Order parameters
+```
+
+Source: `worker/forge_ticket.py`, wired into `ForgeProcessor._submit`
+(`_build_ticket` runs **before** anything is staged, `_write_ticket` writes it
+atomically next to the artwork). The job spec comes from
+`worker/forge_job_spec.py`. Offline tests: `scripts/test_forge_ticket.py` and
+`scripts/test_forge_bridge.py`.
+
+Both sidecars are written **before** the artwork appears, so the station never
+sees a file without its job.
+
+Why a sidecar instead of the station calling ERPNext: the station holds no ERP
+credentials, needs no inbound connectivity, and can work offline. Nothing on the
+station side has to change for the ticket to appear.
+
+- **Values come from the Sales Order only** (`Gravure Job.sales_order` →
+  `frappe.get_doc("Sales Order", ...)`), never from the Gravure Job and never
+  defaulted. The Gravure Job does not need these fields duplicated.
+- **Empty / absent = UNKNOWN.** The element or attribute is left empty with
+  `provenance="UNKNOWN"` and the field name is listed in `<unknown>`. Nothing is
+  invented.
+- **Marks are Frappe `Check` fields** (`custom_eye_mark`, `custom_tracker_line`,
+  `custom_slitting_mark`, `custom_sr_mark`, `custom_monogram`,
+  `custom__auto_tone_mark`, `custom_coil_no`): written as `"0"` / `"1"`. An
+  absent field is `"UNKNOWN"`, never assumed to be 0.
+- **Separations** come from `custom_color_details` as
+  `<sep cylinder="1" color="SP YELLOW"/>`, with `<separations count="N">`.
+- **If the Sales Order cannot be read, the pass fails while still `Queued`** and
+  nothing is staged. There is no silent PDF-only fallback.
+- **Cleanup needs no new rule**: the existing `<pass>__` prefix match already
+  removes the ticket with the pass's other staging files.
+- **Station hot folders must filter artwork** (`FP-*.pdf`), otherwise they will
+  also ingest the ticket as if it were artwork. The bridge does that: only
+  `.pdf` and `.cdr` are launched, the sidecars are copied next to the artwork
+  and never started as a task.
+
+The prepress still reads the job spec; the ticket is available for the
+separations step that comes later.
+
+`scripts/write_ticket_for_pass.py` re-issues a ticket for an existing pass on
+demand (dry run by default) if you need to inspect one without re-queueing.
+
+## 10. Open items before live use
 
 - Restart the Forge worker container so the new build (job spec + `Forge ·
   Process` stage row) is in use, and switch the bridge's ERPNext fallback off.

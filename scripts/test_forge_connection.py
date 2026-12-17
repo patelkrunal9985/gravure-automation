@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "worker"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import gravure_forge as gf  # noqa: E402
+import forge_ticket as ft  # noqa: E402
 import build_forge_connection as schema  # noqa: E402
 from gravure_worker import ErpError  # noqa: E402
 
@@ -35,13 +36,42 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+# A small but realistic Sales Order: every Forge submit now also writes a
+# sidecar <pass>__ticket.xml built from this document (worker/forge_ticket.py).
+SAMPLE_SALES_ORDER = {
+    "name": "KG2526080117",
+    "custom_job_name": "NIMI STUMP BAT 3",
+    "custom_jobtype": "FABG",
+    "custom_printing_side": "Surface",
+    "custom_print_on": "BOPP",
+    "custom_ink_type": "",
+    "custom_eye_mark": 1,
+    "custom_tracker_line": 0,
+    "custom_slitting_mark": 0,
+    "custom_sr_mark": 0,
+    "custom_monogram": 0,
+    "custom__auto_tone_mark": 0,
+    "custom_coil_no": 0,
+    "custom_design_hight": 212.0,
+    "custom_design_width": 416.0,
+    "custom_repeats": 1.0,
+    "custom_steps": 2.0,
+    "custom_no_of_cylinders": 2,
+    "custom_color_details": [
+        {"color_name": "SP YELLOW", "cylinder_no": 1},
+        {"color_name": "BLACK", "cylinder_no": 2},
+    ],
+}
+
+
 class FakeErp:
     """In-memory stand-in for gravure_worker.Erp (only what Forge uses)."""
 
-    def __init__(self, settings, jobs, passes):
+    def __init__(self, settings, jobs, passes, sales_orders=None):
         self.settings = copy.deepcopy(settings)
         self.jobs = copy.deepcopy(jobs)
         self.passes = copy.deepcopy(passes)
+        self.sales_orders = copy.deepcopy(sales_orders or {})
         self.calls = []
         self.fail_next_job_update = False
         self._row_seq = 0
@@ -92,6 +122,10 @@ class FakeErp:
             if name not in self.passes:
                 raise ErpError(404, f"Forge Pass {name} not found")
             return copy.deepcopy(self.passes[name])
+        if doctype == "Sales Order":
+            if name not in self.sales_orders:
+                raise ErpError(404, f"Sales Order {name} not found")
+            return copy.deepcopy(self.sales_orders[name])
         raise AssertionError(f"unexpected doctype {doctype}")
 
     # -- writes ----------------------------------------------------------------
@@ -184,6 +218,7 @@ class ForgeTestBase(unittest.TestCase):
             "forge_max_parallel": 1,
             "forge_actions": [dict(self.action)],
         }
+        self.so_name = self.job_name
         self.jobs = {
             self.job_name: {
                 "name": self.job_name,
@@ -198,6 +233,7 @@ class ForgeTestBase(unittest.TestCase):
                 "full_width": 520.0,
                 "print_on": "PVC",
                 "printing_side": "Reverse",
+                "sales_order": self.so_name,
                 "files": [{
                     "name": self.source_row,
                     "filename": "graphics.pdf",
@@ -221,7 +257,8 @@ class ForgeTestBase(unittest.TestCase):
         self.passes = {
             self.PASS_NAME: self._pass(self.PASS_NAME),
         }
-        self.erp = FakeErp(self.settings, self.jobs, self.passes)
+        self.erp = FakeErp(self.settings, self.jobs, self.passes,
+                           sales_orders={self.so_name: SAMPLE_SALES_ORDER})
         self.proc = gf.ForgeProcessor(self.erp, worker_id="test-worker",
                                       heartbeat_seconds=0)
 
@@ -260,11 +297,20 @@ class ForgeTestBase(unittest.TestCase):
     # -- fake station ----------------------------------------------------------
 
     def inbox_file(self, pass_name=None):
+        """The staged artwork file (the sidecar ticket is a separate file)."""
         pass_name = pass_name or self.PASS_NAME
         entries = [p for p in (self.inbox / "prepare").iterdir()
-                   if p.is_file() and p.name.startswith(pass_name + "__")]
-        self.assertEqual(len(entries), 1, f"expected one staged file, got {entries}")
+                   if p.is_file() and p.name.startswith(pass_name + "__")
+                   and not p.name.endswith("__" + ft.TICKET_SUFFIX)]
+        self.assertEqual(len(entries), 1, f"expected one staged artwork file, got {entries}")
         return entries[0]
+
+    def ticket_file(self, pass_name=None):
+        """The sidecar parameter ticket staged next to the artwork."""
+        pass_name = pass_name or self.PASS_NAME
+        path = self.inbox / "prepare" / ft.ticket_name(pass_name)
+        self.assertTrue(path.is_file(), f"no sidecar ticket at {path}")
+        return path
 
     def station_output(self, data: bytes, out_name="prepared.pdf",
                        marker="done", error_text=""):
@@ -586,8 +632,11 @@ class TestForgeFailures(ForgeTestBase):
         self.assertIn("another Forge pass", second_row["error"])
         self.assertIn(self.PASS_NAME, second_row["error"])
         staged = sorted(p.name for p in (self.inbox / "prepare").iterdir() if p.is_file())
+        # Only the first pass is staged (artwork, its job spec and its sidecar
+        # ticket); the duplicate is failed before it can stage anything.
         self.assertEqual(staged, [self.PASS_NAME + ".job.json",
-                                  self.PASS_NAME + "__graphics.pdf"])
+                                  self.PASS_NAME + "__graphics.pdf",
+                                  self.PASS_NAME + "__ticket.xml"])
 
     def test_disabled_forge_does_nothing(self):
         self.erp.settings["forge_enabled"] = 0
