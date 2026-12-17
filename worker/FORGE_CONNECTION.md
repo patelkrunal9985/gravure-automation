@@ -272,7 +272,46 @@ installed). No ERP, NAS or station is contacted by either test.
   modified. A proper fix is to let discovery refresh fingerprints of existing
   `Manual` rows when the file changed — not done yet.
 
-## 9. Open items before live use
+## 9. Sidecar parameter ticket (worker 1.1)
+
+Every submit now stages **two** files into the inbox action folder:
+
+```
+FP-2026-0003030__<source filename>     the artwork (unchanged)
+FP-2026-0003030__ticket.xml            the Sales Order parameters
+```
+
+Source: `worker/forge_ticket.py`, wired into `ForgeProcessor._submit`
+(`_build_ticket` runs **before** anything is staged, `_write_ticket` writes it
+atomically next to the artwork). Offline tests: `scripts/test_forge_ticket.py`.
+
+Why a sidecar instead of the station calling ERPNext: the station holds no ERP
+credentials, needs no inbound connectivity, and can work offline. Nothing on the
+station side has to change for the ticket to appear.
+
+- **Values come from the Sales Order only** (`Gravure Job.sales_order` →
+  `frappe.get_doc("Sales Order", ...)`), never from the Gravure Job and never
+  defaulted. The Gravure Job does not need these fields duplicated.
+- **Empty / absent = UNKNOWN.** The element or attribute is left empty with
+  `provenance="UNKNOWN"` and the field name is listed in `<unknown>`. Nothing is
+  invented.
+- **Marks are Frappe `Check` fields** (`custom_eye_mark`, `custom_tracker_line`,
+  `custom_slitting_mark`, `custom_sr_mark`, `custom_monogram`,
+  `custom__auto_tone_mark`, `custom_coil_no`): written as `"0"` / `"1"`. An
+  absent field is `"UNKNOWN"`, never assumed to be 0.
+- **Separations** come from `custom_color_details` as
+  `<sep cylinder="1" color="SP YELLOW"/>`, with `<separations count="N">`.
+- **If the Sales Order cannot be read, the pass fails while still `Queued`** and
+  nothing is staged. There is no silent PDF-only fallback.
+- **Cleanup needs no new rule**: the existing `<pass>__` prefix match already
+  removes the ticket with the pass's other staging files.
+- **Station hot folders must filter artwork** (`FP-*.pdf`), otherwise they will
+  also ingest the ticket as if it were artwork.
+
+`scripts/write_ticket_for_pass.py` re-issues a ticket for an existing pass on
+demand (dry run by default) if you need to inspect one without re-queueing.
+
+## 10. Open items before live use
 
 - Processing station version, admin access and whether its workflow can watch
   `inbox/<action>` and write `outbox/<action>` + `<pass>.done`.
