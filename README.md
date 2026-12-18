@@ -54,6 +54,8 @@ in `localStorage` and sent to the ERP as `Authorization: token <key>:<secret>`).
 | `scripts/build.mjs` | Builds `dist/` for Cloudflare Pages |
 | `scripts/check_js_syntax.cjs` | Syntax-checks the inline module script in `dashboard_v4.html` |
 | `scripts/test_agent_guard.py` | Tests that the agent refuses to write outside `KGAUTOMATION` |
+| `scripts/redraw_assist.py` | Redraw-assist pack builder: editable OCR draft + unverified close-match font list for customer proof/picture PDFs |
+| `REDRAW_ASSIST.md` | Artist workflow for redrawing customer artwork + mandatory human check before customer/engraving |
 | `dashboard_mockup_v3.html` | Layout reference only (not shipped) |
 
 ---

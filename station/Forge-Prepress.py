@@ -437,6 +437,7 @@ def analyse_page(page: Any, page_scale: float, min_stroke_mm: float = 0.0,
     """
     images: list[dict[str, Any]] = []
     strokes = {"count": 0, "min_mm": None, "below_limit": 0, "hairlines": 0}
+    paths = {"count": 0}
     text = {"count": 0, "min_pt": None, "below_limit": 0}
     checked = True
 
@@ -444,7 +445,8 @@ def analyse_page(page: Any, page_scale: float, min_stroke_mm: float = 0.0,
         resources = page.get("/Resources")
         resources = resources.get_object() if resources is not None else {}
     except Exception:
-        return {"images": images, "strokes": strokes, "text": text, "checked": False}
+        return {"images": images, "strokes": strokes, "paths": paths,
+                "text": text, "checked": False}
 
     def xobjects_of(res: Any) -> dict[str, Any]:
         try:
@@ -572,6 +574,7 @@ def analyse_page(page: Any, page_scale: float, min_stroke_mm: float = 0.0,
                 elif operator in (b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*"):
                     # a filled path: the smallest side of a rectangle is the
                     # smallest solid feature of the artwork
+                    paths["count"] += 1
                     if pending_rect is not None:
                         _, _, rect_w, rect_h = pending_rect
                         smallest = min(abs(rect_w), abs(rect_h)) * ctm_scale(local) * page_scale * PT_TO_MM
@@ -582,6 +585,7 @@ def analyse_page(page: Any, page_scale: float, min_stroke_mm: float = 0.0,
                             strokes["below_limit"] += 1
                     pending_rect = None
                 elif operator in (b"S", b"s"):
+                    paths["count"] += 1
                     note_stroke(line_width, ctm_scale(local), hairline=(line_width <= 0))
                     pending_rect = None
                 elif operator == b"n":
@@ -639,7 +643,8 @@ def analyse_page(page: Any, page_scale: float, min_stroke_mm: float = 0.0,
     if content_size is not None and content_size > CONTENT_WALK_LIMIT:
         scan_resources(resources, 0, set(), "")
         checked = False
-        return {"images": images, "strokes": strokes, "text": text, "checked": checked}
+        return {"images": images, "strokes": strokes, "paths": paths,
+                "text": text, "checked": checked}
 
     try:
         contents = page.get_contents()
@@ -648,7 +653,8 @@ def analyse_page(page: Any, page_scale: float, min_stroke_mm: float = 0.0,
     walk(contents, resources, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), 0, set(), "")
     if not images:
         scan_resources(resources, 0, set(), "")
-    return {"images": images, "strokes": strokes, "text": text, "checked": checked}
+    return {"images": images, "strokes": strokes, "paths": paths,
+            "text": text, "checked": checked}
 
 
 def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
@@ -858,6 +864,41 @@ def prepress(
                     f"{min_text_pt:.0f} pt (the smallest is {text_info.get('min_pt')} pt); the "
                     f"stem of the letters will be thinner than the {min_stroke_mm:.2f} mm stylus"
                 )
+
+        # triage: picture / outlined artwork has no live text to check or edit.
+        # It is still processed (outlined finals are valid artwork), but the
+        # report flags it so a customer proof/picture file is routed to the
+        # redraw-assist + human-check workflow instead of being mistaken for
+        # editable press-ready artwork.
+        path_count = int((analysis.get("paths") or {}).get("count") or 0)
+        live_text_runs = int(text_info.get("count") or 0)
+        content_profile: dict[str, Any] = {
+            "checked": bool(analysis["checked"]),
+            "live_text_runs": live_text_runs,
+            "raster_images": len(images),
+            "drawn_paths": path_count,
+            "classification": "NOT_CHECKED",
+        }
+        if analysis["checked"]:
+            if live_text_runs > 0:
+                content_profile["classification"] = "LIVE_TEXT_PRESENT"
+            elif images and path_count:
+                content_profile["classification"] = "NO_LIVE_TEXT_RASTER_AND_VECTOR"
+            elif images:
+                content_profile["classification"] = "NO_LIVE_TEXT_RASTER_ONLY"
+            elif path_count:
+                content_profile["classification"] = "NO_LIVE_TEXT_VECTOR_ONLY"
+            else:
+                content_profile["classification"] = "NO_MEASURED_ARTWORK"
+            if live_text_runs == 0 and (images or path_count):
+                result.warnings.append(
+                    f"page {index + 1}: no live text found (0 live text runs, "
+                    f"{len(images)} raster image(s), {path_count} drawn path(s), "
+                    f"{content_profile['classification']}); if this is a customer proof or "
+                    f"picture file, treat it as a redraw reference and verify with "
+                    f"scripts/redraw_assist.py and an artist before customer proof or engraving"
+                )
+        page_info["content_profile"] = content_profile
 
         if not check_only:
             # The artwork is scaled and moved with a small content stream in

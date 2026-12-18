@@ -428,6 +428,31 @@ class TestPrepressCore(StationTestBase):
         self.assertTrue(any("smaller than 8 pt" in w for w in result.warnings),
                         result.warnings)
 
+    def test_no_live_text_artwork_is_flagged_for_redraw_triage(self):
+        # A picture-only PDF is still processed, but the report must say it has
+        # no live text so a customer proof/picture file is not treated as
+        # editable press-ready artwork.
+        module = load_prepress_module()
+        source = self.tmp / "picture.pdf"
+        make_pdf_with_image(source)
+        profile = {
+            "bleed_mm": 0.5,
+            "safety_margin_mm": 0.0,
+            "design_box_source": "trim",
+            "min_effective_dpi": 50,
+        }
+        out = self.tmp / "out.pdf"
+        result = module.prepress(source, out, self.job_spec(), profile)
+        self.assertTrue(result.ok, result.errors)
+        self.assertTrue(out.is_file())
+        page = result.pages[0]
+        self.assertEqual(page["content_profile"]["classification"],
+                         "NO_LIVE_TEXT_RASTER_ONLY")
+        self.assertEqual(page["content_profile"]["live_text_runs"], 0)
+        self.assertEqual(page["content_profile"]["raster_images"], 1)
+        self.assertTrue(any("no live text" in w.lower() for w in result.warnings),
+                        result.warnings)
+
     def test_the_output_carries_the_output_intent(self):
         # The cylinder maker needs the profile of the print condition in the
         # file, and the PDF/X-4 identification.

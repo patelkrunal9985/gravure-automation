@@ -17,6 +17,21 @@ ERPNext  ->  Forge worker (NAS)  ->  staging inbox  ->  bridge  ->  local inbox
                                      source file and records it in ERPNext
 ```
 
+## Redraw work from customer proof / picture PDFs
+
+Proof PDFs and picture PDFs (no live fonts/text, outlined letters or raster
+images) are not normal Forge inputs: they are redraw references. The Forge
+prepress report labels every page `content_profile` (live text runs, raster
+images, drawn paths, classification) and raises a warning when it measures
+0 live text runs with artwork present. That warning does not block an outlined
+final, but it tells the operator to rule whether the file is a customer
+proof/picture reference needing redraw. The artist workflow for those files —
+editable OCR draft, close-match font candidate list for the artist to verify,
+and the mandatory human check before customer proof or engraving — is
+documented in `../REDRAW_ASSIST.md` and built by
+`../scripts/redraw_assist.py`. Font candidates are never treated as confirmed
+and are never substituted silently.
+
 ## Why there is a bridge
 
 The Automation Engine master services run as the `BGSYSTEM` service account.
