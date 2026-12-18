@@ -210,7 +210,7 @@ the cylinder maker are marked in the file and are only reported.
 | safety margin | 3.0 mm | on the Ohio GT this is the overcut room for the doctor blade, which wipes a narrow band off the cylinder |
 | trap | 0.10 mm (paper), 0.15 mm (film) | gravure registers to about 0.05 mm between cylinders, so the trap only has to cover the register; film moves a little more, white is knocked out instead of trapped |
 | minimum line | 0.12 mm | the width of the engraving stylus: a thinner line cannot hold ink |
-| minimum text | 8 pt | a normal stem is about 10 % of the size, so 8 pt gives a stem of 0.28 mm, well above the stylus |
+| minimum text | 2 pt | the shop's working minimum text size; anything smaller is reported as a warning only (previously 8 pt, a conservative stylus-based estimate) |
 | screen | 150 lpi (about 59 lines/cm) | the standard screen of the Vision 3; the screen and the dot gain are handled at the RIP, so the artwork stays continuous tone |
 | total ink | 300 % (paper), 280 % (film) | belongs to the press and the ink; reported, never corrected |
 | rasters | 200 dpi minimum, 300 dpi preferred | at 150 lpi the screen cannot hold more detail than that |
