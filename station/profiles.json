@@ -13,6 +13,16 @@
     "preferred_dpi": 300,
     "min_effective_dpi": 200,
     "design_box_source": "trim",
+    "ink_map": {
+      "BLACK": "Black",
+      "CYAN": "Cyan",
+      "MAGENTA": "Magenta",
+      "YELLOW": "Yellow",
+      "P ORANGE 021": "PANTONE Orange 021 C",
+      "P 265": "PANTONE 265 C",
+      "SP GREEN": "SP GREEN",
+      "WHITE": "WHITE"
+    },
     "max_source_mb": 4096,
     "min_stroke_mm": 0.12,
     "min_text_pt": 2.0,

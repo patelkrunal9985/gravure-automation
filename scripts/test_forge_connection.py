@@ -502,6 +502,18 @@ class TestForgeHappyPath(ForgeTestBase):
         self.assertEqual(spec["source_sha256"], sha(GOOD))
         self.assertEqual(spec["source_filename"], "graphics.pdf")
         self.assertEqual(spec["job_checks"], [])
+        # v2: the plate plan comes from the sales order, never guessed
+        self.assertEqual(spec["spec_version"], 2)
+        self.assertEqual(spec["sales_order"], self.so_name)
+        self.assertAlmostEqual(spec["circumference_mm"], 433.227)
+        self.assertEqual(spec["additional_width_mm"], 0.0)
+        self.assertEqual(spec["panel_width_mm"], 520.0)
+        self.assertEqual(spec["panel_height_mm"], spec["circumference_mm"])
+        self.assertEqual(spec["no_of_cylinders"], 2)
+        self.assertEqual(spec["separations"], [
+            {"cylinder": 1, "color": "SP YELLOW", "row": 1},
+            {"cylinder": 2, "color": "BLACK", "row": 2},
+        ])
         # the spec is a staging file of this pass and is cleaned up with it
         self.assertIn(self.PASS_NAME + ".job.json", self.staged_entries())
 
@@ -774,6 +786,156 @@ class TestForgeConfig(ForgeTestBase):
         self.assertTrue(a.active)
         self.assertEqual(cfg.poll_seconds, 1)
         self.assertEqual(cfg.max_parallel, 1)
+
+
+class TestJobSpecV2(unittest.TestCase):
+    """The job spec fields the multi-plate station reads."""
+
+    def build(self, sales_order=None, **job_overrides):
+        from forge_job_spec import build_job_spec
+
+        job = {
+            "name": "KG2627070043",
+            "job_name": "ALOO LELO",
+            "customer": "BULLION FLEXI PACK PVT LTD",
+            "job_type": "DCRC",
+            "design_width": 175.0,
+            "design_height": 108.6,
+            "repeats": 3.0,
+            "steps": 5.0,
+            "cylinder_diameter": 172.84,
+            "material_width": 525.0,
+            "full_width": 720.0,
+            "print_on": "Polyester",
+            "printing_side": "Reverse",
+        }
+        job.update(job_overrides)
+        return build_job_spec(
+            pass_id="FP-1", action_code="process", action_label="Process",
+            output_suffix="_processed", result_state="Converted", job=job,
+            filename="artwork.pdf", sha256="abc", size=10,
+            generated_on="2026-12-17 00:00:00", sales_order=sales_order,
+        )
+
+    def so(self, **fields):
+        so = {
+            "name": "KG2627070043",
+            "custom_design_width": 175.0,
+            "custom_design_hight": 108.6,
+            "custom_repeats": 3.0,
+            "custom_steps": 5.0,
+            "custom_cylinder_diameter": 172.84,
+            "custom_material_width": 525.0,
+            "custom_full_width": 720.0,
+            "custom_final_height": 543.0,
+            "custom_additional_width": 195.0,
+            "custom_no_of_cylinders": 1,
+            "custom_color_details": [
+                {"color_name": "P 3272", "cylinder_no": 6},
+            ],
+        }
+        so.update(fields)
+        return so
+
+    def test_final_height_and_additional_width_come_from_the_sales_order(self):
+        spec = self.build(self.so())
+        self.assertEqual(spec["spec_version"], 2)
+        self.assertEqual(spec["sales_order"], "KG2627070043")
+        self.assertEqual(spec["circumference_mm"], 543.0)
+        self.assertEqual(spec["panel_width_mm"], 525.0)
+        self.assertEqual(spec["panel_height_mm"], 543.0)
+        self.assertEqual(spec["additional_width_mm"], 195.0)
+        self.assertEqual(spec["no_of_cylinders"], 1)
+        self.assertEqual(spec["separations"], [
+            {"cylinder": 6, "color": "P 3272", "row": 1}])
+        self.assertEqual(spec["job_checks"], [])
+
+    def test_circumference_and_additional_width_fall_back_to_the_job_only(self):
+        so = self.so(custom_final_height=None, custom_additional_width=None,
+                     custom_no_of_cylinders=None)
+        spec = self.build(so, no_of_cylinders=4)
+        self.assertEqual(spec["circumference_mm"], round(3.1416 * 172.84, 3))
+        self.assertEqual(spec["additional_width_mm"], 195.0)
+        self.assertEqual(spec["no_of_cylinders"], 4)
+        # design height x steps (108.6 x 5 = 543) against pi x diameter (542.994)
+        # is within tolerance, so only the cylinder count mismatch is reported
+        checks = spec["job_checks"]
+        self.assertEqual(len(checks), 1, checks)
+        self.assertIn("4 cylinder(s)", checks[0])
+        self.assertIn("1 colour row(s)", checks[0])
+
+    def test_colour_rows_are_sorted_by_cylinder_and_empty_rows_are_skipped(self):
+        so = self.so(custom_no_of_cylinders=None, custom_color_details=[
+            {"color_name": "YELLOW", "cylinder_no": 7},
+            {"color_name": "", "cylinder_no": None},
+            {"color_name": "BLACK", "cylinder_no": 1},
+            {"color_name": "SP GREEN", "cylinder_no": 3},
+        ])
+        spec = self.build(so)
+        self.assertEqual(spec["separations"], [
+            {"cylinder": 1, "color": "BLACK", "row": 3},
+            {"cylinder": 3, "color": "SP GREEN", "row": 4},
+            {"cylinder": 7, "color": "YELLOW", "row": 1},
+        ])
+        self.assertEqual(spec["job_checks"], [])
+
+    def test_a_colour_row_without_a_cylinder_keeps_none_and_is_reported(self):
+        so = self.so(custom_color_details=[
+            {"color_name": "CYAN", "cylinder_no": None},
+            {"color_name": "MAGENTA", "cylinder_no": 2},
+        ])
+        spec = self.build(so)
+        # rows with a cylinder come first; a row without one stays listed
+        self.assertEqual(spec["separations"][0],
+                         {"cylinder": 2, "color": "MAGENTA", "row": 2})
+        self.assertEqual(spec["separations"][1],
+                         {"cylinder": None, "color": "CYAN", "row": 1})
+        checks = " | ".join(spec["job_checks"])
+        self.assertIn("colour row 1 (CYAN) has no cylinder number", checks)
+        self.assertIn("2 colour row(s)", checks)
+
+    def test_an_orphan_colour_row_is_reported(self):
+        so = self.so(custom_no_of_cylinders=None, custom_color_details=[
+            {"color_name": "", "cylinder_no": 4},
+            {"color_name": "CYAN", "cylinder_no": 1},
+        ])
+        spec = self.build(so)
+        self.assertEqual(len(spec["separations"]), 1)
+        self.assertIn("colour row 1 has a cylinder number but no colour name",
+                      " | ".join(spec["job_checks"]))
+
+    def test_a_sales_order_without_colour_rows_is_reported_not_guessed(self):
+        so = self.so(custom_no_of_cylinders=None, custom_color_details=[])
+        spec = self.build(so)
+        self.assertEqual(spec["separations"], [])
+        checks = " | ".join(spec["job_checks"])
+        self.assertIn("no colour rows", checks)
+        # without a sales order document there is nothing to report
+        self.assertEqual(self.build(None)["job_checks"], [])
+
+    def test_panel_rules_are_reported_not_corrected(self):
+        so = self.so(custom_final_height=520.0, custom_no_of_cylinders=None,
+                     custom_color_details=[
+                         {"color_name": "CYAN", "cylinder_no": 1}])
+        spec = self.build(so, repeats=3.5)
+        checks = " | ".join(spec["job_checks"])
+        self.assertIn("repeats 3.5 is not a whole number", checks)
+        self.assertIn("design tile repeated 5 time(s) around is 543 mm", checks)
+        self.assertIn("cylinder circumference is 520 mm", checks)
+        self.assertIn("is not pi x the cylinder diameter", checks)
+        # the spec keeps the values the sales order holds
+        self.assertEqual(spec["repeats"], 3.5)
+        self.assertEqual(spec["circumference_mm"], 520.0)
+        self.assertEqual(spec["panel_height_mm"], 520.0)
+
+    def test_a_whole_number_of_tiles_and_a_matching_panel_are_accepted(self):
+        so = self.so(custom_design_width=175.0, custom_design_hight=108.6,
+                     custom_repeats=3.0, custom_steps=5.0,
+                     custom_cylinder_diameter=172.84, custom_final_height=543.0)
+        spec = self.build(so)
+        self.assertEqual(spec["job_checks"], [])
+        self.assertEqual(spec["panel_width_mm"], 525.0)
+        self.assertEqual(spec["panel_height_mm"], 543.0)
 
 
 class TestForgeSchemaPlan(unittest.TestCase):

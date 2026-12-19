@@ -128,6 +128,7 @@ C:\Esko\bg_data_custom_v010\dat\Gravure\forge-station.json
 |---|---|
 | `nas_inbox_root` / `nas_outbox_root` | The NAS staging share, as a UNC path. |
 | `local_root` | The local bridge folder with `inbox`, `outbox`, `jobs` and the state file. |
+| `reports_dir` | Where the prepress report of every pass is kept (`<local root>\reports`). The worker removes its copy from the staging share, so this is the only place the full record of a run survives. |
 | `ae_host` / `ae_ticket` | The engine host and the workflow to start: `swft/FORGE Process`. |
 | `ae_user` | The engine user the task runs as (`AE2211`). |
 | `job_folder` | Local folder the engine writes its task output into. Must be local, the engine creates `<job folder>\AEScriptOut\<short id>` as `BGSYSTEM`. |
@@ -163,11 +164,16 @@ the pass id, the action, the source fingerprint and the job values the
 prepress needs:
 
 ```
+spec_version                               <- 2
 pass_id, action_code, action_label, output_suffix, result_state
-job, customer, job_type
+job, customer, job_type, sales_order
 source_filename, source_sha256, source_size
 design_width_mm, design_height_mm        <- the repeat the artwork must reach
 repeats, steps, cylinder_diameter_mm, full_width_mm, material_width_mm
+circumference_mm, additional_width_mm
+panel_width_mm, panel_height_mm          <- the cylinder panel to engrave
+no_of_cylinders
+separations                                <- one row per cylinder colour
 print_on, printing_side
 target_width_mm, target_height_mm, target_source
 job_checks                                 <- cross checks, reported not corrected
@@ -180,11 +186,42 @@ repeats it `repeats` times across and `steps` times around the cylinder, so
 record disagrees with itself, the mismatch is reported as a warning; nothing
 is corrected silently.
 
+The cylinder panel is **`material_width x circumference`**
+(`panel_width_mm x panel_height_mm`). `circumference_mm` is
+`custom_final_height` of the sales order, or `pi x cylinder_diameter` when
+the order leaves it empty. `additional_width_mm` is
+`custom_additional_width`, or `full_width - material_width`; the additional
+strip is not part of the panel. `no_of_cylinders` and `separations` come from
+the sales order (`custom_no_of_cylinders` and the `custom_color_details`
+child table):
+
+```
+separations = [ {"cylinder": 1, "color": "BLACK", "row": 1}, ... ]
+```
+
+Every colour row with a colour name is kept in cylinder order; empty rows are
+skipped; `row` is the row number in the sales order. A row with a cylinder
+but no colour name, a row with a colour but no cylinder, a cylinder count
+that does not match the colour rows, a panel that is not a whole number of
+tiles, or a circumference that disagrees with `design_height x steps` or with
+`pi x diameter` are all put in `job_checks` and reported, never corrected.
+When the order has no colour rows at all the spec says so and the station
+keeps the artwork as one page (the single-page flow below).
+
 If the job has no design size the worker stops the pass before anything is
 staged, so the operator sees the reason in ERPNext instead of a failure on
 the station.
 
+The sales order is read once per pass and the same document feeds the ticket
+sidecar and the job spec. The bridge's ERPNext fallback is off: the worker
+(version 1.1) writes the complete spec itself.
+
 ## What the prepress does
+
+When the job spec carries cylinder colour rows (`separations`) the prepress
+builds the **separated cylinder plates** described under "One page per
+cylinder" below. Without them (an old spec, or a sales order without colour
+rows) it runs the original single-page flow:
 
 1. Reads the source PDF (a CDR is converted first, when a converter is set up).
 2. Takes the design area from the source **TrimBox** (fallback: BleedBox, then
@@ -210,7 +247,93 @@ the station.
    that was used.
 
 Nothing is ever written over: if the outbox already holds a file with the
-same name but different content, the pass fails instead.
+same name but different content, the pass fails instead. The prepress also
+refuses to write when the output path is the source artwork itself.
+
+### Single page, all separations (Ohio GT Vision 3)
+
+The result is **one PDF with one page**, carrying all separations together —
+exactly like the artist's CorelDRAW file that the Ohio GT Vision 3 engraves
+from. The original source file is never changed.
+
+**Single page.** Every source page produces one output page. All DeviceN and
+Separation colour spaces are preserved as-is: the Ohio GT reads the multi-ink
+colour groups on the single page and separates them into cylinders internally.
+No content is rewritten to a per-plate `/ForgePlate` space, no colour
+operators are changed, no images are extracted or blanked. The artwork bytes
+pass through untouched except for the page transform (scale + offset) that
+places the design at `(safety + bleed)` on the trim box.
+
+**Page boxes:**
+
+```
+TrimBox  = target design repeat, at safety + bleed
+BleedBox = TrimBox + profiles.bleed_mm on every side
+MediaBox = BleedBox + profiles.safety_margin_mm on every side
+```
+
+The width is matched exactly to `target_width_mm`; if the scaled height of the
+source design box differs from `target_height_mm` by more than 0.5 mm (or its
+bleed from `bleed_mm`) the difference is reported as a warning and nothing is
+stretched. A source page with `/Rotate` is refused, because laying it out
+would change the artwork. A multi-page source is laid out page by page (each
+source page gives one output page, in source order) with a warning;
+annotations are not copied to the output pages (also reported).
+
+**Order colour -> artwork ink.** The order names the ink (`P 265`,
+`P ORANGE 021`, `SP GREEN`, `SP. BLUE`, `BLACK`, ...), the artwork names it
+in its own colour spaces (`PANTONE 265 C`, `PANTONE Orange 021 C`, ...).
+Matching is case, space and punctuation insensitive. In order:
+
+1. `ink_map` in `profiles.json` (`defaults.ink_map`): an explicit
+   order-colour -> artwork-ink entry, normalised the same way. This is where
+   shop abbreviations live (`P 265` -> `PANTONE 265 C`, `P ORANGE 021` ->
+   `PANTONE Orange 021 C`, `BLACK` -> `Black`, ...).
+2. The same name as an artwork ink.
+3. A Pantone-style code: `P 265` matches `PANTONE 265 C` (the leading `P`,
+   `PANTONE`, trailing `C`/`U` and leading zeros are ignored).
+
+The `Kre Red / Kre Green / Kre Blue / Kre Yellow` inks belong to the approval
+job board on the off-page form and `Dimensions and text` is a technical
+layer: neither is a printing ink and they are never offered or matched. If a
+colour matches nothing, or matches more than one artwork ink, or an `ink_map`
+entry points at an ink the artwork does not have, the pass fails before
+writing anything with a message that names the order colour, lists the
+artwork inks that can be printed and says to add an `ink_map` entry. It
+never guesses.
+
+**What is preserved.** Everything from the source is kept on the single page:
+
+- All DeviceN and Separation colour spaces with their original ink names
+- All forms, images, tiling patterns, transparency groups
+- All optional content groups (`/Properties` and document `/OCProperties`)
+- Fonts, graphics states, page `/Group`
+- PieceInfo, outline, names, structure tree
+
+**What is added.** The output carries:
+
+- PDF/X-4 output intent with embedded ICC (PSO Coated v3 FOGRA51 by default;
+  replace with the shop's characterised profile in `profiles.json`)
+- Deterministic XMP metadata (stamp = source artwork mtime, not run time)
+- Proper page boxes per the spec above
+
+**White and trap.** Existing trap layers and the `WHITE` ink are kept as
+drawn; the prepress does not add, remove or change trapping. It reports the
+white ink in the artwork, whether a white cylinder was ordered, a white
+underprint layer and the trap layers found; the trap distance stays a profile
+parameter.
+
+**Report.** Each `pages[]` entry describes one output page:
+`page`, `source_page`, `design_box_source`, `scale`, `source_boxes_mm`,
+`output_boxes_mm`, `source_bleed_mm`, `scaled_source_bleed_mm`, and the image,
+stroke and text findings of its source page. The top-level `artwork` block
+lists the artwork inks found, the plate map (cylinder -> artwork_ink), the
+artwork inks that no cylinder prints (`unassigned_artwork_inks`), the
+optional content layers, the white and trap findings and the trap distance.
+Warnings are raised when an ordered ink is not used in the artwork (the plate
+is empty), when the scaled height or the bleed differ from the order/profile,
+when the resolution/stroke/text checks could not be measured, for
+annotations and for multi-page sources.
 
 ### The parameters (Ohio GT Vision 3, 120 micron stylus)
 
@@ -248,6 +371,19 @@ What it cannot measure without a rasteriser (not installed on the station):
 the total ink coverage, the dot gain, the overprint and the registration of
 the separations. Those are checked in the RIP or by the cylinder maker.
 
+The findings go into the JSON report of the run. The report is kept on the
+station in `<local root>\reports\<pass id>.report.json`, and the short
+version of it (the findings as text) is written into the log of the Forge
+Pass in ERPNext, so the operator sees it without leaving ERPNext.
+
+### The same input always gives the same output
+
+The output of a pass must not depend on the moment of the run, otherwise a
+second run of the same pass would be refused as a different file (the station
+never overwrites a result with different content). The stamp in the PDF/X-4
+metadata is therefore the date of the **source artwork**, not the date of the
+run.
+
 ### Big artwork (up to a gigabyte)
 
 A print artwork can easily be a gigabyte, so nothing in the chain reads a
@@ -269,11 +405,22 @@ whole file into memory and nothing keeps a second copy of it on the disk:
   Automation Engine output. A gigabyte artwork therefore needs about its own
   size free on the station, not three times.
 - **The free space is checked** before the prepress and before every copy.
-  When the disk is too full the pass fails with the numbers instead of
-  filling the station up halfway through.
-- The pypdf reader holds the encoded streams of the file in memory while the
-  output is written, so a gigabyte artwork needs roughly one gigabyte of
-  free memory. The station has 16 GB.
+  For a separated job the check scales with the number of cylinder plates
+  (each plate carries a rewritten copy of the content, so the output can
+  grow to about the source size per cylinder). When the disk is too full
+  the pass fails with the numbers instead of filling the station up halfway
+  through.
+- **The separated plates are streamed.** The source PDF is read through a
+  file handle (not copied into memory), the page content of a source page is
+  decoded once and held for the plate loop, and the rewritten content of
+  every plate is compressed streamingly with zlib and released as soon as
+  the page is built. The decoded content of a source page is released after
+  its last plate. The pypdf writer still holds the encoded streams of the
+  output (and the cloned source objects) in memory while the file is
+  written, so memory use is roughly the size of the source plus the output.
+  The station has 16 GB; a file far beyond that is refused by
+  `max_source_mb` or by the free space check instead of taking the station
+  down.
 
 A file bigger than `max_source_mb` in the profile (4 GB by default) is
 refused with a clear reason instead of taking the station down.
@@ -389,9 +536,13 @@ the `cdr_converter` slot for that.
   characterised profile (the one the Ohio GT Vision 3 is set up with) has to
   replace it in `profiles.json`.
 - The separation order `C, M, Y, K` is carried in the profile and reported in
-  the prepress report. Applying it to the PDF is a separate workflow step
-  (`Optimize PDF Separations (Classic)`) that is added after the first pass
-  has been verified by hand.
+  the prepress report. The plate order of a separated job follows the
+  cylinder numbers of the sales order, not the profile order.
+- The separated output is verified structurally (every colour operator,
+  form, pattern and image on each page uses only that page's Separation ink,
+  the boxes and the tile layout are checked); opening it in ArtPro+ 26.03 by
+  the operator is the remaining confirmation. There is no rasteriser on the
+  station to render it independently.
 - The total ink coverage, the dot gain, the overprint and the registration of
   the separations are not measured: that needs a rasteriser, which is not on
   the station.

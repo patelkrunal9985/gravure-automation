@@ -11,12 +11,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
+
+from pypdf import PdfReader
 
 ROOT = Path(__file__).resolve().parent.parent
 STATION = ROOT / "station"
@@ -488,6 +492,597 @@ class TestPrepressCore(StationTestBase):
         self.assertIsNotNone(metadata)
         xmp = metadata.get_object().get_data().decode("utf-8", "replace")
         self.assertIn("PDF/X-4", xmp)
+
+    def test_the_profile_from_the_file_reaches_the_prepress(self):
+        # The keys the prepress works with have to survive the resolution of
+        # the profile, otherwise the checks and the output intent silently
+        # do nothing.
+        module = load_prepress_module()
+        profiles = json.loads(PROFILES.read_text(encoding="utf-8"))
+        context = {
+            "customer": "BULLION FLEXI PACK PVT LTD",
+            "substrate": module.substrate_class("Polyester",
+                                                profiles.get("substrate_map") or {}),
+            "press": profiles.get("press"),
+            "job_type": "DCRC",
+        }
+        resolved = module.resolve_profile(profiles, context)
+        self.assertEqual(resolved["min_stroke_mm"], 0.12)
+        self.assertEqual(resolved["min_text_pt"], 8.0)
+        self.assertEqual(resolved["max_source_mb"], 4096.0)
+        self.assertEqual(resolved["screen_lpi"], 150)
+        self.assertEqual(resolved["pdf_standard"], "PDF/X-4")
+        self.assertTrue(resolved["output_intent"]["name"])
+        self.assertEqual(resolved["trap_distance_mm"], 0.15)  # film
+
+    def test_the_same_artwork_gives_the_same_bytes(self):
+        # The station refuses a second result with different content, so the
+        # output of a pass must not depend on the moment of the run.
+        module = load_prepress_module()
+        source = self.tmp / "stable.pdf"
+        make_pdf_with_content(source, b"1 0 0 1 10 20 cm\n0 0 100 100 re\nf\n")
+
+        icc = self.tmp / "test.icc"
+        icc.write_bytes(b"\x00\x00\x02\x0c" + b"fake icc profile")
+        profile = {
+            "bleed_mm": 0.0,
+            "safety_margin_mm": 0.0,
+            "design_box_source": "trim",
+            "output_intent": {"name": "Test Profile", "icc_path": str(icc)},
+        }
+        first = self.tmp / "first.pdf"
+        second = self.tmp / "second.pdf"
+        self.assertTrue(module.prepress(source, first, self.job_spec(), profile).ok)
+        self.assertTrue(module.prepress(source, second, self.job_spec(), profile).ok)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+
+
+def make_plate_artwork(path: Path) -> None:
+    """A one page 100 x 50 mm artwork with every construct a plate must separate.
+
+    DeviceCMYK / DeviceGray / DeviceRGB fills, a Separation and a DeviceN
+    group, a coloured tiling pattern, a form with its own resources, a form
+    that inherits its colour space from the caller, a form holding an image,
+    a Flate CMYK image with an SMask, a single ink Separation image, an image
+    mask, two optional content layers, a transparency group and a PieceInfo.
+    """
+    import zlib
+
+    from pypdf import PdfWriter
+    from pypdf.generic import (ArrayObject, BooleanObject, DecodedStreamObject,
+                               DictionaryObject, EncodedStreamObject, FloatObject,
+                               NameObject, NumberObject, RectangleObject,
+                               TextStringObject)
+
+    writer = PdfWriter()
+    width_mm, height_mm = 100.0, 50.0
+    pt = MM_TO_PT
+    writer.add_blank_page(width=width_mm * pt, height=height_mm * pt)
+    page = writer.pages[0]
+    media = RectangleObject((-5 * pt, -5 * pt, (width_mm + 5) * pt, (height_mm + 5) * pt))
+    page.mediabox = media
+    page.cropbox = RectangleObject(tuple(media))
+    page.trimbox = RectangleObject((0, 0, width_mm * pt, height_mm * pt))
+    page.bleedbox = RectangleObject(tuple(media))
+
+    def preview(c1):
+        return writer._add_object(DictionaryObject({
+            NameObject("/FunctionType"): NumberObject(2),
+            NameObject("/Domain"): ArrayObject([NumberObject(0), NumberObject(1)]),
+            NameObject("/C0"): ArrayObject([NumberObject(0)] * 4),
+            NameObject("/C1"): ArrayObject([FloatObject(v) for v in c1]),
+            NameObject("/N"): NumberObject(1),
+        }))
+
+    spot = writer._add_object(ArrayObject([
+        NameObject("/Separation"), NameObject("/PANTONE 265 C"),
+        NameObject("/DeviceCMYK"), preview([0.55, 0.73, 0.0, 0.0]),
+    ]))
+    black_spot = writer._add_object(ArrayObject([
+        NameObject("/Separation"), NameObject("/Black"),
+        NameObject("/DeviceCMYK"), preview([0.0, 0.0, 0.0, 1.0]),
+    ]))
+    devicen = writer._add_object(ArrayObject([
+        NameObject("/DeviceN"),
+        ArrayObject([NameObject("/SP GREEN"), NameObject("/Cyan"), NameObject("/WHITE")]),
+        NameObject("/DeviceCMYK"),
+        writer._add_object(DictionaryObject({
+            NameObject("/FunctionType"): NumberObject(2),
+            NameObject("/Domain"): ArrayObject([NumberObject(0), NumberObject(1)] * 3),
+            NameObject("/C0"): ArrayObject([NumberObject(0)] * 4),
+            NameObject("/C1"): ArrayObject([NumberObject(1)] * 4),
+            NameObject("/N"): NumberObject(1),
+        })),
+    ]))
+
+    # CMYK image stored with FlateDecode, with a DeviceGray SMask
+    pixels = bytes([255, 0, 0, 0, 0, 255, 0, 0,
+                    0, 0, 255, 0, 0, 0, 0, 255])
+    image_c = EncodedStreamObject()
+    image_c._data = zlib.compress(pixels, 6)
+    image_c[NameObject("/Type")] = NameObject("/XObject")
+    image_c[NameObject("/Subtype")] = NameObject("/Image")
+    image_c[NameObject("/Width")] = NumberObject(2)
+    image_c[NameObject("/Height")] = NumberObject(2)
+    image_c[NameObject("/ColorSpace")] = NameObject("/DeviceCMYK")
+    image_c[NameObject("/BitsPerComponent")] = NumberObject(8)
+    image_c[NameObject("/Filter")] = NameObject("/FlateDecode")
+    smask = DecodedStreamObject()
+    smask.set_data(bytes([0, 255, 0, 255]))
+    smask[NameObject("/Type")] = NameObject("/XObject")
+    smask[NameObject("/Subtype")] = NameObject("/Image")
+    smask[NameObject("/Width")] = NumberObject(2)
+    smask[NameObject("/Height")] = NumberObject(2)
+    smask[NameObject("/ColorSpace")] = NameObject("/DeviceGray")
+    smask[NameObject("/BitsPerComponent")] = NumberObject(8)
+    image_c[NameObject("/SMask")] = writer._add_object(smask)
+    image_c_ref = writer._add_object(image_c)
+
+    # single ink Separation image: only the Black plate keeps it as it is
+    image_k = DecodedStreamObject()
+    image_k.set_data(bytes([0, 64, 128, 255]))
+    image_k[NameObject("/Type")] = NameObject("/XObject")
+    image_k[NameObject("/Subtype")] = NameObject("/Image")
+    image_k[NameObject("/Width")] = NumberObject(2)
+    image_k[NameObject("/Height")] = NumberObject(2)
+    image_k[NameObject("/ColorSpace")] = NameObject("/SepBlack")
+    image_k[NameObject("/BitsPerComponent")] = NumberObject(8)
+    image_k_ref = writer._add_object(image_k)
+
+    image_mask = DecodedStreamObject()
+    mask_pixels = bytes([0b10101010, 0b01010101, 0b11110000, 0b00001111,
+                         0, 0, 0, 0])
+    image_mask.set_data(mask_pixels)
+    image_mask[NameObject("/Type")] = NameObject("/XObject")
+    image_mask[NameObject("/Subtype")] = NameObject("/Image")
+    image_mask[NameObject("/Width")] = NumberObject(8)
+    image_mask[NameObject("/Height")] = NumberObject(8)
+    image_mask[NameObject("/ImageMask")] = BooleanObject(True)
+    image_mask[NameObject("/BitsPerComponent")] = NumberObject(1)
+    image_mask[NameObject("/Decode")] = ArrayObject([NumberObject(0), NumberObject(1)])
+    image_mask_ref = writer._add_object(image_mask)
+
+    # coloured tiling pattern with its own resources (no /ColorSpace)
+    pattern = DecodedStreamObject()
+    pattern.set_data(b"q 0 0.5 0.5 0 k 0 0 5 5 re f Q\n")
+    pattern[NameObject("/PatternType")] = NumberObject(1)
+    pattern[NameObject("/PaintType")] = NumberObject(1)
+    pattern[NameObject("/TilingType")] = NumberObject(1)
+    pattern[NameObject("/BBox")] = ArrayObject([NumberObject(0), NumberObject(0),
+                                                NumberObject(10), NumberObject(10)])
+    pattern[NameObject("/XStep")] = NumberObject(10)
+    pattern[NameObject("/YStep")] = NumberObject(10)
+    pattern[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/ProcSet"): ArrayObject([NameObject("/PDF")]),
+    })
+    pattern_ref = writer._add_object(pattern)
+
+    def form(content: bytes, resources) -> Any:
+        stream = DecodedStreamObject()
+        stream.set_data(content)
+        stream[NameObject("/Type")] = NameObject("/XObject")
+        stream[NameObject("/Subtype")] = NameObject("/Form")
+        stream[NameObject("/BBox")] = ArrayObject([NumberObject(0), NumberObject(0),
+                                                   NumberObject(3600), NumberObject(1800)])
+        stream[NameObject("/Resources")] = resources
+        return writer._add_object(stream)
+
+    form_own = form(
+        b"q /CS1 cs 0.25 scn 10 10 20 20 re f 0 1 0 0 k 0 0 5 5 re f Q\n",
+        DictionaryObject({
+            NameObject("/ColorSpace"): DictionaryObject({NameObject("/CS1"): spot}),
+        }),
+    )
+    form_inherit = form(
+        b"q 0 0.27 1 0.1 sc 0 0 30 20 re f Q\n",
+        DictionaryObject({NameObject("/ProcSet"): ArrayObject([NameObject("/PDF")])}),
+    )
+    form_image = form(
+        b"q 1 0 0 1 0 0 cm /ImC Do Q\n",
+        DictionaryObject({
+            NameObject("/XObject"): DictionaryObject({NameObject("/ImC"): image_c_ref}),
+        }),
+    )
+
+    ocg_final = writer._add_object(DictionaryObject({
+        NameObject("/Type"): NameObject("/OCG"),
+        NameObject("/Name"): TextStringObject("FINAL"),
+    }))
+    ocg_trap = writer._add_object(DictionaryObject({
+        NameObject("/Type"): NameObject("/OCG"),
+        NameObject("/Name"): TextStringObject("Trap Layer 1"),
+    }))
+    ocg_white = writer._add_object(DictionaryObject({
+        NameObject("/Type"): NameObject("/OCG"),
+        NameObject("/Name"): TextStringObject("White Underprint"),
+    }))
+    writer.root_object[NameObject("/OCProperties")] = DictionaryObject({
+        NameObject("/OCGs"): ArrayObject([ocg_final, ocg_trap, ocg_white]),
+        NameObject("/D"): DictionaryObject({
+            NameObject("/Name"): TextStringObject("Layers"),
+            NameObject("/Order"): ArrayObject([ocg_final, ocg_trap, ocg_white]),
+            NameObject("/ON"): ArrayObject([ocg_final, ocg_trap]),
+            NameObject("/OFF"): ArrayObject([ocg_white]),
+        }),
+    })
+
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/ColorSpace"): DictionaryObject({
+            NameObject("/CS1"): spot,
+            NameObject("/CS2"): devicen,
+            NameObject("/SepBlack"): black_spot,
+        }),
+        NameObject("/XObject"): DictionaryObject({
+            NameObject("/ImC"): image_c_ref,
+            NameObject("/ImK"): image_k_ref,
+            NameObject("/ImM"): image_mask_ref,
+            NameObject("/FmOwn"): form_own,
+            NameObject("/FmInherit"): form_inherit,
+            NameObject("/FmImage"): form_image,
+        }),
+        NameObject("/Pattern"): DictionaryObject({NameObject("/Pa1"): pattern_ref}),
+        NameObject("/Properties"): DictionaryObject({
+            NameObject("/Prop1"): ocg_final,
+            NameObject("/Prop2"): ocg_trap,
+        }),
+        NameObject("/ProcSet"): ArrayObject([
+            NameObject("/PDF"), NameObject("/Text"), NameObject("/ImageC"),
+        ]),
+    })
+    page[NameObject("/Group")] = DictionaryObject({
+        NameObject("/S"): NameObject("/Transparency"),
+        NameObject("/CS"): NameObject("/DeviceCMYK"),
+        NameObject("/I"): BooleanObject(False),
+        NameObject("/K"): BooleanObject(False),
+    })
+    page[NameObject("/PieceInfo")] = DictionaryObject({
+        NameObject("/Illustrator"): DictionaryObject({
+            NameObject("/Private"): TextStringObject("source application data"),
+        }),
+    })
+
+    stream_1 = DecodedStreamObject()
+    stream_1.set_data(
+        b"q\n"
+        b"/OC /Prop1 BDC\n"
+        b"0 1 1 0 k\n"
+        b"0 0 30 20 re f\n"
+        b"0.2 G\n"
+        b"0 0 m 30 0 l S\n"
+        b"EMC\n"
+        b"/CS1 cs 0.5 scn\n"
+        b"35 0 20 20 re f\n"
+        b"/CS2 cs 0.3 0.4 0.1 scn\n"
+        b"60 0 20 20 re f\n"
+        b"1 0 0 rg\n"
+        b"85 0 10 20 re f\n"
+        b"Q\n"
+        b"1 0 1 0 k\n"
+    )
+    stream_2 = DecodedStreamObject()
+    stream_2.set_data(
+        b"q\n"
+        b"5 45 10 4 re f\n"
+        b"0 0.5 0.5 0.2 k\n"
+        b"10 25 20 20 re f\n"
+        b"q /Pattern cs /Pa1 scn 40 25 20 20 re f Q\n"
+        b"/ImC Do\n"
+        b"/ImK Do\n"
+        b"/ImM Do\n"
+        b"/FmOwn Do\n"
+        b"0.4 0.1 0.9 0.05 k\n"
+        b"/FmInherit Do\n"
+        b"/FmImage Do\n"
+        b"Q\n"
+    )
+    page[NameObject("/Contents")] = ArrayObject([
+        writer._add_object(stream_1), writer._add_object(stream_2),
+    ])
+    with path.open("wb") as handle:
+        writer.write(handle)
+
+
+class TestSinglePageSeparation(StationTestBase):
+    """Single-page separated output: all inks in one file, like the artist's
+    CorelDRAW file that the Ohio GT Vision 3 engraves from."""
+
+    SEPARATIONS = [
+        {"cylinder": 1, "color": "P 265", "row": 1},
+        {"cylinder": 2, "color": "CYAN", "row": 2},
+        {"cylinder": 3, "color": "MAGENTA", "row": 3},
+        {"cylinder": 4, "color": "YELLOW", "row": 4},
+        {"cylinder": 5, "color": "BLACK", "row": 5},
+        {"cylinder": 6, "color": "WHITE", "row": 6},
+        {"cylinder": 7, "color": "SP GREEN", "row": 7},
+    ]
+    INKS = ["PANTONE 265 C", "Cyan", "Magenta", "Yellow", "Black", "WHITE", "SP GREEN"]
+
+    def setUp(self):
+        super().setUp()
+        self.artwork = self.tmp / "plate-artwork.pdf"
+        make_plate_artwork(self.artwork)
+        self.artwork_sha = self.artwork.read_bytes()
+
+    # -- helpers -----------------------------------------------------------
+
+    def plate_spec(self, separations=None, **overrides):
+        spec = self.job_spec(
+            source_filename="plate-artwork.pdf",
+            source_size=self.artwork.stat().st_size,
+            design_width_mm=100.0,
+            design_height_mm=50.0,
+            repeats=2.0,
+            steps=3.0,
+            cylinder_diameter_mm=47.746,
+            full_width_mm=210.0,
+            material_width_mm=200.0,
+            additional_width_mm=10.0,
+            circumference_mm=150.0,
+            panel_width_mm=200.0,
+            panel_height_mm=150.0,
+            target_width_mm=100.0,
+            target_height_mm=50.0,
+            print_on="Polyester",
+            separations=list(self.SEPARATIONS if separations is None else separations),
+        )
+        spec.update(overrides)
+        return spec
+
+    def run_single(self, name="out", separations=None, artwork=None, **overrides):
+        artwork = artwork or self.artwork
+        spec_path = self.tmp / f"{name}.job.json"
+        spec_path.write_text(json.dumps(self.plate_spec(separations, **overrides)), encoding="utf-8")
+        out = self.tmp / f"{name}.pdf"
+        report = self.tmp / f"{name}.report.json"
+        proc = run_prepress([
+            "--input", str(artwork), "--job-spec", str(spec_path),
+            "--output", str(out), "--profiles", str(PROFILES),
+            "--report", str(report),
+        ])
+        data = json.loads(report.read_text(encoding="utf-8")) if report.exists() else {}
+        return proc, out, data
+
+    def assert_run_ok(self, proc, report, label=""):
+        """A successful run may have warnings (exit 1) but never errors."""
+        self.assertIn(proc.returncode, (0, 1), f"{label}: {proc.stdout} {proc.stderr}")
+        self.assertTrue(report["ok"], f"{label}: {report['errors']}")
+        self.assertEqual(report["errors"], [], f"{label}: {report['errors']}")
+
+    @staticmethod
+    def resolve(value):
+        from pypdf.generic import IndirectObject
+
+        while isinstance(value, IndirectObject):
+            value = value.get_object()
+        return value
+
+    def page_resources(self, page):
+        res = self.resolve(page["/Resources"])
+        return res
+
+    def find_colour_spaces(self, res):
+        """Return dict of cs_name -> space info for all named colour spaces."""
+        cs = self.resolve(res["/ColorSpace"]) if res and "/ColorSpace" in res else None
+        out = {}
+        if cs:
+            for key in cs.keys():
+                val = cs.raw_get(key)
+                try:
+                    val = val.get_object()
+                except Exception:
+                    pass
+                out[str(key)] = val
+        return out
+
+    @classmethod
+    def setUpClass(cls):
+        cls.module = load_prepress_module()
+
+    # -- tests -------------------------------------------------------------
+
+    def test_single_page_output_with_all_separations(self):
+        """One page in, one page out: all separations stay in a single file."""
+        proc, out, report = self.run_single()
+        self.assert_run_ok(proc, report)
+        self.assertEqual(report["version"], 2)
+        pdf = PdfReader(str(out))
+        self.assertEqual(len(pdf.pages), 1)
+        self.assertEqual(len(report["pages"]), 1)
+
+    def test_colour_spaces_are_preserved_not_split(self):
+        """DeviceN and Separation colour spaces are kept as-is, not converted
+        to per-plate ForgePlate separations."""
+        proc, out, report = self.run_single()
+        self.assert_run_ok(proc, report)
+        pdf = PdfReader(str(out))
+        page = pdf.pages[0]
+        res = self.page_resources(page)
+        css = self.find_colour_spaces(res)
+
+        # DeviceN groups are preserved
+        devicen = [k for k, v in css.items() if "/DeviceN" in str(v)]
+        self.assertGreaterEqual(len(devicen), 1, f"no DeviceN colour spaces found: {list(css.keys())}")
+
+        # Separation spaces are preserved
+        separations = [k for k, v in css.items() if "/Separation" in str(v)]
+        self.assertGreaterEqual(len(separations), 1, f"no Separation colour spaces found: {list(css.keys())}")
+
+        # No ForgePlate colour space should exist (we don't split per plate)
+        forgeplate = [k for k, v in css.items() if "ForgePlate" in str(k)]
+        self.assertEqual(len(forgeplate), 0, f"ForgePlate should not be in single-page output: {forgeplate}")
+
+    def test_artwork_report_has_plate_mapping(self):
+        """The report's artwork block lists the plate mapping (cylinder -> ink)."""
+        proc, out, report = self.run_single()
+        self.assert_run_ok(proc, report)
+        artwork = report["artwork"]
+        self.assertIn("plates", artwork)
+        plates = artwork["plates"]
+        self.assertEqual(len(plates), 7)
+        for i, plate in enumerate(plates):
+            self.assertEqual(plate["cylinder"], i + 1)
+            self.assertEqual(plate["order_color"], self.SEPARATIONS[i]["color"])
+            self.assertEqual(plate["artwork_ink"], self.INKS[i])
+            self.assertEqual(plate["row"], self.SEPARATIONS[i]["row"])
+
+    def test_artwork_report_lists_all_inks(self):
+        """artwork_inks lists every ink found in the source artwork."""
+        proc, out, report = self.run_single()
+        self.assert_run_ok(proc, report)
+        artwork = report["artwork"]
+        inks = artwork["artwork_inks"]
+        for ink in self.INKS:
+            self.assertIn(ink, inks, f"{ink} not in artwork_inks: {inks}")
+
+    def test_unassigned_artwork_inks_reported(self):
+        """Artwork inks that no cylinder prints are listed as unassigned."""
+        # Only map 6 of the 7 inks, leaving SP GREEN unassigned
+        separations = [s for s in self.SEPARATIONS if s["color"] != "SP GREEN"]
+        proc, out, report = self.run_single(separations=separations)
+        self.assert_run_ok(proc, report)
+        artwork = report["artwork"]
+        self.assertIn("SP GREEN", artwork["unassigned_artwork_inks"])
+
+    def test_missing_ordered_ink_warns(self):
+        """An ordered colour that matches no artwork ink produces a clear error."""
+        proc, out, report = self.run_single(
+            separations=[{"cylinder": 1, "color": "P 3272", "row": 1}])
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertFalse(out.exists())
+        self.assertFalse(report["ok"])
+        message = " ".join(report["errors"])
+        self.assertIn("P 3272", message)
+        self.assertIn("ink_map", message)
+        self.assertNotIn("Kre", message)
+
+    def test_boxes_are_set_correctly(self):
+        """TrimBox, BleedBox and MediaBox follow the spec (safety + bleed).
+        Polyester maps to film substrate, so bleed_mm = 5.0 from the override."""
+        proc, out, report = self.run_single()
+        self.assert_run_ok(proc, report)
+        pdf = PdfReader(str(out))
+        page = pdf.pages[0]
+        mm_pt = 72.0 / 25.4
+
+        trim = [round(float(x) / mm_pt, 2) for x in page.trimbox]
+        bleed = [round(float(x) / mm_pt, 2) for x in page.bleedbox]
+        media = [round(float(x) / mm_pt, 2) for x in page.mediabox]
+
+        # trim = safety(3) + bleed(5) to target(100x50) + bleed(5) + safety(3)
+        self.assertAlmostEqual(trim[2] - trim[0], 100.0, places=1, msg=f"trim width: {trim}")
+        self.assertAlmostEqual(trim[3] - trim[1], 50.0, places=1, msg=f"trim height: {trim}")
+        self.assertAlmostEqual(trim[0], 8.0, places=1, msg=f"trim left: {trim}")
+        self.assertAlmostEqual(trim[1], 8.0, places=1, msg=f"trim bottom: {trim}")
+
+        # bleed extends bleed_mm(5) beyond trim, starting at safety(3)
+        self.assertAlmostEqual(bleed[0], 3.0, places=1, msg=f"bleed left: {bleed}")
+        self.assertAlmostEqual(bleed[2] - bleed[0], 110.0, places=1, msg=f"bleed width: {bleed}")
+
+        # media extends safety(3) beyond bleed
+        self.assertAlmostEqual(media[0], 0.0, places=1, msg=f"media left: {media}")
+        self.assertAlmostEqual(media[2] - media[0], 116.0, places=1, msg=f"media width: {media}")
+
+    def test_output_intent_embedded(self):
+        """The output carries the PDF/X-4 output intent with embedded ICC."""
+        proc, out, report = self.run_single()
+        self.assert_run_ok(proc, report)
+        self.assertTrue(report["output_intent"].get("embedded"))
+        pdf = PdfReader(str(out))
+        intents = pdf.root_object.get("/OutputIntents")
+        self.assertIsNotNone(intents)
+        intent = intents[0].get_object()
+        self.assertEqual(str(intent.get("/S")), "/GTS_PDFX")
+        self.assertEqual(str(intent.get("/OutputConditionIdentifier")), "PSO Coated v3 (FOGRA51)")
+
+    def test_ocg_layers_preserved(self):
+        """Optional content groups (layers) are kept in the output."""
+        proc, out, report = self.run_single()
+        self.assert_run_ok(proc, report)
+        artwork = report["artwork"]
+        self.assertIn("FINAL", artwork["ocg_layers"])
+        self.assertIn("Trap Layer 1", artwork["ocg_layers"])
+        self.assertIn("White Underprint", artwork["ocg_layers"])
+
+    def test_forms_and_images_preserved(self):
+        """Forms and images are kept as-is, not rewritten per plate."""
+        proc, out, report = self.run_single()
+        self.assert_run_ok(proc, report)
+        pdf = PdfReader(str(out))
+        page = pdf.pages[0]
+        res = self.page_resources(page)
+        xo = self.resolve(res["/XObject"])
+        # forms should still be there
+        form_names = [k for k in xo.keys() if str(k).startswith("/Fm")]
+        self.assertGreaterEqual(len(form_names), 3, f"forms missing: {list(xo.keys())}")
+
+    def test_source_file_unchanged(self):
+        """The source artwork is never modified."""
+        proc, out, report = self.run_single()
+        self.assert_run_ok(proc, report)
+        self.assertEqual(self.artwork.read_bytes(), self.artwork_sha)
+
+    def test_deterministic_output(self):
+        """Same input always gives the same output bytes."""
+        first_proc, first, _ = self.run_single("first")
+        second_proc, second, _ = self.run_single("second")
+        self.assert_run_ok(first_proc, {"ok": True, "errors": []}, "first")
+        self.assert_run_ok(second_proc, {"ok": True, "errors": []}, "second")
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+
+    def test_output_cannot_be_source(self):
+        """Refusing to write when output path is the source artwork."""
+        same = self.tmp / "same.pdf"
+        same.write_bytes(self.artwork_sha)
+        proc, out, report = self.run_single("same", artwork=same)
+        self.assertEqual(proc.returncode, 2)
+        self.assertFalse(report["ok"])
+        self.assertIn("same as the source", " ".join(report["errors"]))
+        self.assertEqual(same.read_bytes(), self.artwork_sha)
+
+    def test_no_cylinder_number_is_refused(self):
+        """A colour row without a cylinder number fails before writing."""
+        proc, out, report = self.run_single(
+            separations=[{"cylinder": None, "color": "CYAN", "row": 1}])
+        self.assertEqual(proc.returncode, 2)
+        self.assertFalse(out.exists())
+        self.assertIn("no cylinder number", " ".join(report["errors"]))
+
+    def test_duplicate_cylinder_is_refused(self):
+        """Two colour rows with the same cylinder number fail."""
+        proc, out, report = self.run_single(
+            separations=[
+                {"cylinder": 1, "color": "CYAN", "row": 1},
+                {"cylinder": 1, "color": "MAGENTA", "row": 2},
+            ])
+        self.assertEqual(proc.returncode, 2)
+        self.assertFalse(out.exists())
+        self.assertIn("two colour rows use cylinder 1", " ".join(report["errors"]))
+
+    def test_ink_matching_normalises_names(self):
+        """Order colours are matched to artwork inks case/punctuation-insensitive."""
+        module = self.module
+        ink_names = {
+            "pantone265c": "PANTONE 265 C",
+            "pantoneorange021c": "PANTONE Orange 021 C",
+            "spgreen": "SP GREEN",
+            "cyan": "Cyan",
+            "black": "Black",
+            "krered": "Kre Red",
+            "dimensionsandtext": "Dimensions and text",
+        }
+        # Exact matches
+        self.assertEqual(module._match_order_color("P 265", ink_names, {}), "pantone265c")
+        self.assertEqual(module._match_order_color("SP GREEN", ink_names, {}), "spgreen")
+        self.assertEqual(module._match_order_color("CYAN", ink_names, {}), "cyan")
+        # Approval ink Kre Red is never matched
+        with self.assertRaises(module._PlateError) as ctx:
+            module._match_order_color("Kre Red", ink_names, {})
+        message = str(ctx.exception)
+        self.assertIn("does not match any ink", message)
+        self.assertIn("ink_map", message)
+        offered = message.split("artwork inks:", 1)[1].split(");", 1)[0]
+        self.assertNotIn("Kre Red", offered)
+        self.assertNotIn("Dimensions and text", offered)
 
 
 class TestStationScript(StationTestBase):

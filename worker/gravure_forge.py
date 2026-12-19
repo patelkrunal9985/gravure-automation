@@ -347,11 +347,13 @@ def _f(row, key) -> float | None:
     return out
 
 
-def _job_spec(info: dict, p: dict, action: ForgeAction) -> dict:
+def _job_spec(info: dict, p: dict, action: ForgeAction,
+              sales_order: dict | None = None) -> dict:
     """The job spec the processing station needs, written next to the staged file.
 
     The builder lives in forge_job_spec.py, because the station bridge uses the
-    same one when it finds a staged file without a spec.
+    same one when it finds a staged file without a spec. The Sales Order brings
+    the separations (one per cylinder), the circumference and the colour rows.
     """
     job = info.get("job") or {}
     return build_job_spec(
@@ -365,6 +367,7 @@ def _job_spec(info: dict, p: dict, action: ForgeAction) -> dict:
         sha256=info.get("sha256") or "",
         size=info.get("size") or 0,
         generated_on=_now(),
+        sales_order=sales_order,
     )
 
 
@@ -608,10 +611,11 @@ class ForgeProcessor:
 
         info = self._resolve_source(cfg, p)
 
-        # Build the sidecar parameter ticket in memory BEFORE anything is
-        # staged: if the Sales Order cannot be read the pass fails here, still
-        # Queued, with an empty inbox.
-        ticket_xml = self._build_ticket(p, action, info)
+        # Read the Sales Order once. The sidecar parameter ticket is built in
+        # memory BEFORE anything is staged: if the Sales Order cannot be read
+        # the pass fails here, still Queued, with an empty inbox.
+        so_name, so_doc = self._sales_order(p)
+        ticket_xml = self._build_ticket(p, action, info, so_name, so_doc)
 
         in_dir = cfg.inbox / action.code
         out_dir = cfg.outbox / action.code
@@ -628,7 +632,7 @@ class ForgeProcessor:
         # Without a design size the station cannot scale the artwork to the
         # repeat, so the pass stops here with a clear reason instead of
         # failing later on the station.
-        spec = _job_spec(info, p, action)
+        spec = _job_spec(info, p, action, sales_order=so_doc)
         if not spec.get("target_width_mm") or not spec.get("target_height_mm"):
             raise PassFailure(
                 STATUS_FAILED,
@@ -691,11 +695,19 @@ class ForgeProcessor:
 
     # -- sidecar parameter ticket ---------------------------------------------
 
-    def _build_ticket(self, p: dict, action: ForgeAction, info: dict) -> str:
+    def _sales_order(self, p: dict) -> tuple[str, dict]:
+        """The job's Sales Order, read once for both the ticket and the spec."""
+        job_name = _s(p, "job")
+        try:
+            return forge_ticket.sales_order_for_job(self.erp, job_name)
+        except forge_ticket.TicketError as exc:
+            raise PassFailure(STATUS_FAILED, str(exc)) from exc
+
+    def _build_ticket(self, p: dict, action: ForgeAction, info: dict,
+                      so_name: str, so_doc: dict) -> str:
         """Render <pass>__ticket.xml from the job's Sales Order, in memory."""
         job_name = _s(p, "job")
         try:
-            so_name, so_doc = forge_ticket.sales_order_for_job(self.erp, job_name)
             return forge_ticket.build_ticket_xml(
                 pass_name=_s(p, "name"),
                 job_name=job_name,

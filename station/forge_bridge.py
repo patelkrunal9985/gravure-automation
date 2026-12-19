@@ -100,6 +100,11 @@ class Bridge:
         self.local_inbox = self.local_root / "inbox"
         self.local_outbox = self.local_root / "outbox"
         self.local_jobs = self.local_root / "jobs"
+        # the prepress report of every pass is kept here: it holds the numbers
+        # of the run (the boxes, the trap, the output intent, the findings
+        # against the stylus), and the worker removes its copy from the
+        # staging share when it is done
+        self.local_reports = Path(config.get("reports_dir", str(self.local_root / "reports")))
         self.state_path = Path(config.get("state_file", str(self.local_root / "bridge-state.json")))
         self.log_path = Path(config.get("log_file", str(self.local_root / "bridge-events.jsonl")))
         self.poll_seconds = float(config.get("poll_seconds", 10))
@@ -494,7 +499,32 @@ class Bridge:
         record["updated"] = now()
         self.log("deliver", pass_id=pass_id, action=action, files=delivered, marker=marker.name)
         self._save_state()
+        self.archive_report(pass_id, out_dir)
         self.cleanup(pass_id, record)
+
+    def archive_report(self, pass_id: str, out_dir: Path) -> None:
+        """Keeps the prepress report of the pass on the station.
+
+        The report is the record of the run: the boxes of the output, the
+        trap distance that was used, the output intent and every finding of
+        the prepress (the repeat against the order, the bleed, the
+        resolution, the lines that are thinner than the engraving stylus).
+        It is a small text file, so it is kept for every pass.
+        """
+        source = out_dir / f"{pass_id}.report.json"
+        if not source.is_file():
+            return
+        try:
+            self.local_reports.mkdir(parents=True, exist_ok=True)
+            target = self.local_reports / f"{pass_id}.report.json"
+            if target.exists():
+                if sha256(target) == sha256(source):
+                    return
+                target = self.local_reports / f"{pass_id}.{now().replace(':', '')}.report.json"
+            shutil.copy2(source, target)
+            self.log("report-archived", pass_id=pass_id, file=target.name)
+        except OSError as error:
+            self.log("report-archive-failed", pass_id=pass_id, reason=str(error))
 
     def cleanup(self, pass_id: str, record: dict) -> None:
         if self.keep_local_files:

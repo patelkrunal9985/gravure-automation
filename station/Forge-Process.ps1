@@ -468,14 +468,23 @@ foreach ($inputPath in $inputPaths) {
     $stagedResult = Join-Path $workDir $outputName
     $reportPath = Join-Path $workDir "$passId.report.json"
 
-    # A big artwork needs about its own size free on the disk of the work
-    # folder. The check keeps the station from filling up halfway through.
+    # A big artwork needs room for its output on the disk of the work folder.
+    # A separated job writes one plate page per cylinder (one per colour row
+    # of the sales order) and every plate carries a rewritten copy of the
+    # content, so the output can grow to about the source size per cylinder.
+    # The check keeps the station from filling up halfway through.
     $sourceSize = (Get-Item -LiteralPath $pdfPath).Length
     $freeBytes = Get-FreeBytes $workDir
-    $neededBytes = [int64] ($sourceSize * 1.2) + 200MB
+    $plateCount = 1
+    if ($jobSpec.PSObject.Properties['separations'] -and $jobSpec.separations) {
+      $sepCount = @($jobSpec.separations).Count
+      if ($sepCount -gt 1) { $plateCount = $sepCount }
+    }
+    $neededBytes = [int64] ($sourceSize * 1.2 * $plateCount) + 200MB
     if ($freeBytes -ge 0 -and $freeBytes -lt $neededBytes) {
-      throw ("the station has only {0:N0} MB free but the artwork needs about {1:N0} MB; " +
-             "the file was not processed") -f ($freeBytes / 1MB), ($neededBytes / 1MB)
+      throw ("the station has only {0:N0} MB free but the artwork needs about {1:N0} MB " +
+             "for {2} plate page(s); the file was not processed") -f `
+             ($freeBytes / 1MB), ($neededBytes / 1MB), $plateCount
     }
 
     $prepressArgs = @(

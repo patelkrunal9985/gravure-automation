@@ -43,7 +43,7 @@ except ImportError as exc:  # pragma: no cover - depends on the box
 MM_TO_PT = 72.0 / 25.4
 PT_TO_MM = 25.4 / 72.0
 TOOL = "forge-prepress"
-TOOL_VERSION = 1
+TOOL_VERSION = 2
 
 EXIT_OK = 0
 EXIT_WARNING = 1
@@ -196,9 +196,17 @@ def substrate_class(print_on: Any, mapping: dict[str, Any]) -> str:
 
 
 def resolve_profile(profiles: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Merge defaults with the first matching override (later overrides win)."""
+    """Merge defaults with the first matching override (later overrides win).
+
+    Every value the prepress works with is carried over from the defaults,
+    so a new key in `profiles.json` is picked up without a change here. The
+    keys below are the ones the prepress reads; the rest of the defaults
+    (the notes, the preferred dpi, the total ink limit) are passed through
+    as they are, so the report shows the whole profile that was in use.
+    """
     defaults = dict(profiles.get("defaults") or {})
-    resolved: dict[str, Any] = {
+    resolved: dict[str, Any] = dict(defaults)
+    resolved.update({
         "bleed_mm": mm(defaults.get("bleed_mm")) or 0.0,
         "trap_profile": defaults.get("trap_profile") or "gravure_standard",
         "sep_order": list(defaults.get("sep_order") or ["C", "M", "Y", "K"]),
@@ -206,8 +214,11 @@ def resolve_profile(profiles: dict[str, Any], context: dict[str, Any]) -> dict[s
         "safety_margin_mm": mm(defaults.get("safety_margin_mm")) or 0.0,
         "design_box_source": defaults.get("design_box_source") or "trim",
         "min_effective_dpi": mm(defaults.get("min_effective_dpi")) or 0.0,
+        "min_stroke_mm": mm(defaults.get("min_stroke_mm")) or 0.0,
+        "min_text_pt": mm(defaults.get("min_text_pt")) or 0.0,
+        "max_source_mb": mm(defaults.get("max_source_mb")) or 0.0,
         "matched_overrides": [],
-    }
+    })
 
     match_values = {
         "customer": normalise(context.get("customer")),
@@ -334,9 +345,13 @@ def _apply_page_transform(
     ])
 
 
-def _pdfx_xmp(output_intent_name: str, title: str) -> str:
-    """The XMP packet that identifies the file as PDF/X-4."""
-    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _pdfx_xmp(output_intent_name: str, title: str, stamp: str) -> str:
+    """The XMP packet that identifies the file as PDF/X-4.
+
+    The date is the date of the source artwork, not the date of the run: the
+    same input has to give byte for byte the same output, otherwise a second
+    run of the same pass would be refused as a different file.
+    """
     return (
         '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>\n'
         '<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Forge prepress">\n'
@@ -362,7 +377,8 @@ def _pdfx_xmp(output_intent_name: str, title: str) -> str:
     )
 
 
-def _apply_output_intent(writer: Any, profile: dict[str, Any], title: str) -> dict[str, Any]:
+def _apply_output_intent(writer: Any, profile: dict[str, Any], title: str,
+                         stamp: str) -> dict[str, Any]:
     """Embeds the output intent (the ICC of the print condition).
 
     The cylinder maker works on a characterised press, so the file has to
@@ -407,7 +423,7 @@ def _apply_output_intent(writer: Any, profile: dict[str, Any], title: str) -> di
         [writer._add_object(output_intent)])
 
     metadata = DecodedStreamObject()
-    metadata.set_data(_pdfx_xmp(name, title).encode("utf-8"))
+    metadata.set_data(_pdfx_xmp(name, title, stamp).encode("utf-8"))
     metadata[NameObject("/Type")] = NameObject("/Metadata")
     metadata[NameObject("/Subtype")] = NameObject("/XML")
     writer.root_object[NameObject("/Metadata")] = writer._add_object(metadata)
@@ -663,6 +679,2213 @@ def image_resolutions(page: Any, page_scale: float) -> list[dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
+# per-cylinder plates: content scanner, ink map, panel tiling
+# ---------------------------------------------------------------------------
+#
+# A rotogravure cylinder prints ONE ink. The artwork arrives with every ink in
+# one PDF (spot colours, DeviceN groups, CMYK images and the approval layers
+# of the job board). Forge turns it into one page per cylinder, in cylinder
+# order, where every page carries only that cylinder's ink:
+#
+#   * the design repeat is laid out `repeats` times across and `steps` times
+#     around, so the page is the full panel: material width x circumference,
+#   * the content streams are rewritten token by token: every colour setting
+#     operator becomes a tint of the plate's own Separation colour space
+#     (/ForgePlate), every other byte is left as it was,
+#   * form XObjects and tiling patterns are cloned and rewritten the same way,
+#     images are reduced to the plate's channel (or a 1x1 blank when the ink
+#     is not in the image),
+#   * the layers (optional content groups) of the artwork are kept.
+#
+# An artwork feature that cannot be converted without guessing stops the pass
+# with a clear error instead of producing a wrong plate.
+
+import zlib as _zlib
+
+from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject,
+                           EncodedStreamObject, FloatObject, IndirectObject,
+                           NameObject, NullObject, NumberObject, StreamObject)
+
+ROLE_KEYS = ("cyan", "magenta", "yellow", "black")
+PROCESS_NAMES = {"cyan": "Cyan", "magenta": "Magenta", "yellow": "Yellow", "black": "Black"}
+PROCESS_PREVIEW = {
+    "cyan": (1.0, 0.0, 0.0, 0.0),
+    "magenta": (0.0, 1.0, 0.0, 0.0),
+    "yellow": (0.0, 0.0, 1.0, 0.0),
+    "black": (0.0, 0.0, 0.0, 1.0),
+}
+TECHNICAL_INK_KEYS = {"dimensionsandtext"}
+PLATE_CS_KEY = "/ForgePlate"
+IMAGE_CHUNK = 256 * 1024
+IMAGE_OUT_CHUNK = 1024 * 1024
+
+
+class _PlateError(Exception):
+    """A clear, operator readable reason why a plate cannot be built."""
+
+
+def _raw(d: Any, key: Any) -> Any:
+    """The value stored under a key, without resolving indirect references."""
+    if d is None:
+        return None
+    try:
+        return dict.__getitem__(d, key)
+    except (KeyError, TypeError):
+        pass
+    try:
+        return dict.__getitem__(d, NameObject(str(key)))
+    except (KeyError, TypeError):
+        return None
+
+
+def _arr(seq: Any, index: int, default: Any = None) -> Any:
+    """The stored entry of an array without resolving indirect references."""
+    try:
+        return list.__getitem__(seq, index)
+    except (IndexError, TypeError):
+        return default
+
+
+def _resolve(value: Any) -> Any:
+    while isinstance(value, IndirectObject):
+        value = value.get_object()
+    return value
+
+
+def _pdf_num(value: Any) -> float | None:
+    value = _resolve(value)
+    if value is None:
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    if out != out or out in (float("inf"), float("-inf")):
+        return None
+    return out
+
+
+def _pdf_bool(value: Any) -> bool:
+    value = _resolve(value)
+    if value is None:
+        return False
+    return bool(value == True or str(value).strip().lower() == "true")  # noqa: E712
+
+
+def _decode_name(raw: Any) -> str:
+    """A PDF name (/PANTONE#20265#20C) as text, the slash kept."""
+    if isinstance(raw, (bytes, bytearray)):
+        text = bytes(raw).decode("latin-1")
+    else:
+        text = str(raw)
+    if "#" in text:
+        out: list[str] = []
+        i = 0
+        while i < len(text):
+            if text[i] == "#" and i + 2 < len(text):
+                try:
+                    out.append(chr(int(text[i + 1:i + 3], 16)))
+                    i += 3
+                    continue
+                except ValueError:
+                    pass
+            out.append(text[i])
+            i += 1
+        text = "".join(out)
+    return text
+
+
+def _ink_display(raw: Any) -> str:
+    name = _decode_name(raw)
+    return name[1:] if name.startswith("/") else name
+
+
+def _ink_key(name: Any) -> str:
+    key = normalise(name)
+    if key == "all":
+        return "__all__"
+    if key == "none":
+        return "none"
+    return key
+
+
+def _clamp01(value: float) -> float:
+    if value != value:
+        return 0.0
+    if value <= 0.0:
+        return 0.0
+    if value >= 1.0:
+        return 1.0
+    return float(value)
+
+
+def _fmt_number(value: float) -> str:
+    text = f"{float(value):.6f}".rstrip("0").rstrip(".")
+    if text in ("", "-0"):
+        return "0"
+    return text
+
+
+def _clamp_tint(value: float) -> float:
+    return _clamp01(value)
+
+
+def _to_writer(value: Any, writer: Any) -> Any:
+    """Copy a reader value into the writer, translating indirect references."""
+    from pypdf.generic import (ArrayObject, DictionaryObject, IndirectObject,
+                               StreamObject)
+
+    if value is None:
+        return None
+    if isinstance(value, IndirectObject):
+        return value.clone(writer)
+    if isinstance(value, DictionaryObject) and not isinstance(value, StreamObject):
+        out = DictionaryObject()
+        for key in value.keys():
+            out[NameObject(str(key))] = _to_writer(_raw(value, key), writer)
+        return out
+    if isinstance(value, (ArrayObject, list)):
+        return ArrayObject([_to_writer(item, writer) for item in value])
+    return value
+
+
+# --- PDF colour spaces -----------------------------------------------------
+
+
+@dataclass
+class _Space:
+    kind: str                      # gray | rgb | cmyk | components | indexed | pattern
+    keys: tuple[str, ...] = ()
+    inks: tuple[str, ...] = ()
+    preview: tuple[float, float, float, float] | None = None
+    base: Any = None
+    palette: tuple[tuple[float, ...], ...] = ()
+
+
+def _space_component_count(space: _Space) -> int:
+    if space.kind == "gray":
+        return 1
+    if space.kind == "rgb":
+        return 3
+    if space.kind == "cmyk":
+        return 4
+    if space.kind == "components":
+        return len(space.keys)
+    if space.kind == "indexed":
+        return 1
+    raise _PlateError("the pattern colour space has no numeric components")
+
+
+def _space_initial_values(space: _Space) -> tuple[float, ...]:
+    if space.kind == "gray":
+        return (0.0,)                     # gray 0 is black
+    if space.kind == "rgb":
+        return (0.0, 0.0, 0.0)
+    if space.kind == "cmyk":
+        return (0.0, 0.0, 0.0, 1.0)
+    if space.kind == "components":
+        count = len(space.keys)
+        if count == 0:
+            return ()
+        values = [0.0] * count
+        values[0] = 1.0
+        return tuple(values)
+    if space.kind == "indexed":
+        return (0.0,)
+    raise _PlateError("cannot set an initial colour for a pattern colour space")
+
+
+def _rgb_to_cmyk(r: float, g: float, b: float) -> tuple[float, float, float, float]:
+    c = 1.0 - _clamp01(r)
+    m = 1.0 - _clamp01(g)
+    y = 1.0 - _clamp01(b)
+    k = min(c, m, y)
+    if k >= 1.0:
+        return (0.0, 0.0, 0.0, 1.0)
+    return ((c - k) / (1.0 - k), (m - k) / (1.0 - k), (y - k) / (1.0 - k), k)
+
+
+def _space_tints(space: _Space, values: tuple[float, ...]) -> dict[str, float]:
+    kind = space.kind
+    if kind == "gray":
+        return {"black": _clamp01(1.0 - values[0])}
+    if kind == "rgb":
+        c, m, y, k = _rgb_to_cmyk(values[0], values[1], values[2])
+        return {"cyan": c, "magenta": m, "yellow": y, "black": k}
+    if kind == "cmyk":
+        return {"cyan": _clamp01(values[0]), "magenta": _clamp01(values[1]),
+                "yellow": _clamp01(values[2]), "black": _clamp01(values[3])}
+    if kind == "components":
+        out: dict[str, float] = {}
+        for key, value in zip(space.keys, values):
+            if key == "none":
+                continue
+            out[key] = _clamp01(value)
+        return out
+    if kind == "indexed":
+        index = int(round(float(values[0])))
+        if index < 0 or index >= len(space.palette):
+            return {}
+        return _space_tints(space.base, space.palette[index])
+    return {}
+
+
+def _tint_for(space: _Space, values: tuple[float, ...], target_key: str) -> float:
+    tints = _space_tints(space, values)
+    if target_key in tints:
+        return tints[target_key]
+    if "__all__" in tints:
+        return tints["__all__"]
+    return 0.0
+
+
+_DEVICE_SPACE_NAMES = {
+    "/DeviceGray": "gray", "/G": "gray",
+    "/DeviceRGB": "rgb", "/RGB": "rgb",
+    "/DeviceCMYK": "cmyk", "/CMYK": "cmyk",
+}
+
+
+def _separation_preview(function: Any) -> tuple[float, float, float, float] | None:
+    try:
+        fn = _resolve(function)
+        if not isinstance(fn, DictionaryObject):
+            return None
+        ftype = _pdf_num(_raw(fn, "/FunctionType"))
+        if ftype != 2:
+            return None
+        c1 = _resolve(_raw(fn, "/C1"))
+        if not isinstance(c1, (ArrayObject, list)) or len(c1) != 4:
+            return None
+        vals = tuple(_pdf_num(item) for item in c1)
+        if any(v is None for v in vals):
+            return None
+        return tuple(_clamp01(v) for v in vals)  # type: ignore[return-value]
+    except Exception:
+        return None
+
+
+def _parse_space(value: Any, resources: Any, seen: set[str] | None = None) -> _Space:
+    seen = set() if seen is None else set(seen)
+    raw_value = value
+    value = _resolve(value)
+    if value is None:
+        raise _PlateError("a colour space is missing")
+
+    if isinstance(value, (str, NameObject)):
+        name = _decode_name(value)
+        if name in _DEVICE_SPACE_NAMES:
+            kind = _DEVICE_SPACE_NAMES[name]
+            if kind == "gray":
+                return _Space(kind="gray", keys=("black",), inks=("Black",))
+            if kind == "rgb":
+                return _Space(kind="rgb", keys=ROLE_KEYS,
+                              inks=tuple(PROCESS_NAMES[k] for k in ROLE_KEYS))
+            return _Space(kind="cmyk", keys=ROLE_KEYS,
+                          inks=tuple(PROCESS_NAMES[k] for k in ROLE_KEYS))
+        if name == "/Pattern":
+            return _Space(kind="pattern")
+        if name in seen:
+            raise _PlateError(f"the colour space {name} refers to itself")
+        seen.add(name)
+        cs_dict = _resolve(_raw(resources, "/ColorSpace")) if resources is not None else None
+        if not isinstance(cs_dict, DictionaryObject):
+            raise _PlateError(f"the colour space {name} is not defined in the resources")
+        entry = _raw(cs_dict, name)
+        if entry is None:
+            raise _PlateError(f"the colour space {name} is not defined in the resources")
+        return _parse_space(entry, resources, seen)
+
+    if isinstance(value, (ArrayObject, list)):
+        if not value:
+            raise _PlateError("an empty colour space array is not supported")
+        head = _decode_name(_resolve(_arr(value, 0)))
+        if head == "/DeviceGray":
+            return _Space(kind="gray", keys=("black",), inks=("Black",))
+        if head == "/DeviceRGB":
+            return _Space(kind="rgb", keys=ROLE_KEYS,
+                          inks=tuple(PROCESS_NAMES[k] for k in ROLE_KEYS))
+        if head == "/DeviceCMYK":
+            return _Space(kind="cmyk", keys=ROLE_KEYS,
+                          inks=tuple(PROCESS_NAMES[k] for k in ROLE_KEYS))
+        if head == "/CalGray":
+            return _Space(kind="gray", keys=("black",), inks=("Black",))
+        if head == "/CalRGB":
+            return _Space(kind="rgb", keys=ROLE_KEYS,
+                          inks=tuple(PROCESS_NAMES[k] for k in ROLE_KEYS))
+        if head == "/Pattern":
+            return _Space(kind="pattern")
+        if head == "/Separation" or head == "/DeviceN":
+            if head == "/Separation":
+                display_list = [_ink_display(_resolve(_arr(value, 1)))]
+            else:
+                names = _resolve(_arr(value, 1))
+                if not isinstance(names, (ArrayObject, list)):
+                    raise _PlateError("a DeviceN colour space has no ink name array")
+                display_list = [_ink_display(_resolve(item)) for item in names]
+            keys = tuple(_ink_key(name) for name in display_list)
+            preview = None
+            if len(display_list) == 1 and len(value) > 3:
+                preview = _separation_preview(_arr(value, 3))
+                alt = _resolve(_arr(value, 2)) if len(value) > 2 else None
+                if isinstance(alt, (str, NameObject)) and _decode_name(alt) != "/DeviceCMYK":
+                    preview = None
+            return _Space(kind="components", keys=keys, inks=tuple(display_list),
+                          preview=preview)
+        if head == "/ICCBased":
+            if len(value) < 2:
+                raise _PlateError("an ICCBased colour space has no profile stream")
+            profile = _resolve(_arr(value, 1))
+            n = _pdf_num(_raw(profile, "/N"))
+            if n == 1:
+                return _Space(kind="gray", keys=("black",), inks=("Black",))
+            if n == 3:
+                return _Space(kind="rgb", keys=ROLE_KEYS,
+                              inks=tuple(PROCESS_NAMES[k] for k in ROLE_KEYS))
+            if n == 4:
+                return _Space(kind="cmyk", keys=ROLE_KEYS,
+                              inks=tuple(PROCESS_NAMES[k] for k in ROLE_KEYS))
+            raise _PlateError(
+                f"an ICCBased colour space with {n} components is not supported")
+        if head == "/Indexed":
+            if len(value) < 4:
+                raise _PlateError("an Indexed colour space is incomplete")
+            base = _parse_space(_arr(value, 1), resources, seen)
+            if base.kind not in ("gray", "rgb", "cmyk"):
+                raise _PlateError(
+                    "an Indexed colour space over a non-device base space is not supported")
+            hival = int(_pdf_num(_arr(value, 2)) or 0)
+            lookup = _resolve(_arr(value, 3))
+            if isinstance(lookup, str):
+                lookup_bytes = lookup.encode("latin-1")
+            elif isinstance(lookup, (bytes, bytearray)):
+                lookup_bytes = bytes(lookup)
+            else:
+                lookup_bytes = bytes(getattr(lookup, "original_bytes", b"") or b"")
+            ncomp = _space_component_count(base)
+            palette = []
+            for index in range(hival + 1):
+                chunk = lookup_bytes[index * ncomp:(index + 1) * ncomp]
+                chunk = chunk + b"\x00" * (ncomp - len(chunk))
+                palette.append(tuple(byte / 255.0 for byte in chunk))
+            return _Space(kind="indexed", base=base, palette=tuple(palette))
+        if head == "/Lab":
+            raise _PlateError("Lab colour spaces are not supported for a cylinder plate")
+        raise _PlateError(f"the colour space {head} is not supported for a cylinder plate")
+
+    raise _PlateError("a colour space has an unexpected type")
+
+
+def _record_space(space: _Space, usage: set[str], names: dict[str, str],
+                  previews: dict[str, tuple[float, float, float, float]]) -> None:
+    if space is None:
+        return
+    if space.kind == "components":
+        for key, display in zip(space.keys, space.inks):
+            if key == "none":
+                continue
+            usage.add(key)
+            names.setdefault(key, display)
+            if space.preview is not None and len(space.keys) == 1:
+                previews.setdefault(key, space.preview)
+    elif space.kind == "gray":
+        usage.add("black")
+        names.setdefault("black", PROCESS_NAMES["black"])
+    elif space.kind in ("rgb", "cmyk"):
+        for key in ROLE_KEYS:
+            usage.add(key)
+            names.setdefault(key, PROCESS_NAMES[key])
+    elif space.kind == "indexed":
+        _record_space(space.base, usage, names, previews)
+
+
+# --- content stream scanner and rewriter -----------------------------------
+
+_CONTENT_TOKEN = re.compile(
+    rb"(?P<ws>[\x00\t\n\x0c\r ]+)"
+    rb"|(?P<comment>%[^\r\n]*)"
+    rb"|(?P<dict><<|>>)"
+    rb"|(?P<hex><(?![<])[0-9A-Fa-f\x00\t\n\x0c\r ]*>)"
+    rb"|(?P<name>/[^\x00\t\n\x0c\r ()<>\[\]{}/%]*)"
+    rb"|(?P<num>[+-]?(?:\d+\.?\d*|\.\d+))"
+    rb"|(?P<bracket>[\[\]{}])"
+    rb"|(?P<word>[^\x00\t\n\x0c\r ()<>\[\]{}/%]+)"
+    rb"|(?P<open>\()"
+)
+
+_OPERAND_WORDS = {"true", "false", "null"}
+_NUMERIC_COLOUR_OPS = {
+    b"g": ("fill", "gray", 1), b"G": ("stroke", "gray", 1),
+    b"rg": ("fill", "rgb", 3), b"RG": ("stroke", "rgb", 3),
+    b"k": ("fill", "cmyk", 4), b"K": ("stroke", "cmyk", 4),
+}
+_DEVICE_SPACES = {
+    "gray": _Space(kind="gray", keys=("black",), inks=("Black",)),
+    "rgb": _Space(kind="rgb", keys=ROLE_KEYS,
+                  inks=tuple(PROCESS_NAMES[k] for k in ROLE_KEYS)),
+    "cmyk": _Space(kind="cmyk", keys=ROLE_KEYS,
+                   inks=tuple(PROCESS_NAMES[k] for k in ROLE_KEYS)),
+}
+
+
+def _scan_content(data: bytes, label: str):
+    """Yield (kind, raw, start, end) tokens; strings are skipped as one token."""
+    pos = 0
+    size = len(data)
+    while pos < size:
+        match = _CONTENT_TOKEN.match(data, pos)
+        if match is None:
+            raise _PlateError(f"{label}: unexpected byte in the content stream at {pos}")
+        kind = match.lastgroup
+        raw = match.group(0)
+        start = pos
+        pos = match.end()
+        if kind in ("ws", "comment"):
+            continue
+        if kind == "open":
+            depth = 1
+            while pos < size and depth:
+                char = data[pos]
+                if char == 0x5C:  # backslash escape
+                    pos += 1
+                    if pos < size and data[pos] == 0x0D:
+                        pos += 1
+                        if pos < size and data[pos] == 0x0A:
+                            pos += 1
+                    elif pos < size:
+                        pos += 1
+                    continue
+                if char == 0x28:
+                    depth += 1
+                elif char == 0x29:
+                    depth -= 1
+                    if depth == 0:
+                        pos += 1
+                        break
+                pos += 1
+            if depth:
+                raise _PlateError(f"{label}: an unterminated string in the content stream")
+            yield ("str", data[start:pos], start, pos)
+            continue
+        yield (kind, raw, start, pos)
+
+
+@dataclass
+class _ColourEdit:
+    start: int
+    end: int
+    kind: str                 # fill | stroke
+    space: _Space
+    values: tuple[float, ...]
+
+
+@dataclass
+class _ContentState:
+    fill: _Space | None = None
+    stroke: _Space | None = None
+    stack: list[Any] = field(default_factory=list)
+
+
+@dataclass
+class _StreamPlan:
+    edits: list[_ColourEdit] = field(default_factory=list)
+    inks: dict[str, str] = field(default_factory=dict)
+    usage: set[str] = field(default_factory=set)
+    previews: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
+    data: bytes | None = None
+    has_colour: bool = False
+
+
+def _operand_numbers(operands: list[tuple[str, bytes]], op: bytes, label: str) -> tuple[float, ...]:
+    out = []
+    for kind, raw in operands:
+        if kind != "num":
+            raise _PlateError(
+                f"{label}: the operator {op.decode('latin-1')} needs numeric operands, "
+                f"found {raw[:40]!r}")
+        out.append(float(raw))
+    return tuple(out)
+
+
+def _component_values(space: _Space, operands: list[tuple[str, bytes]],
+                      op: bytes, label: str) -> tuple[float, ...]:
+    if space.kind == "components":
+        if len(operands) == 1 and operands[0][0] == "name":
+            display = _ink_display(operands[0][1])
+            key = _ink_key(display)
+            if key == "none":
+                return tuple(0.0 for _ in space.keys)
+            if key in space.keys:
+                values = [0.0] * len(space.keys)
+                values[space.keys.index(key)] = 1.0
+                return tuple(values)
+            raise _PlateError(
+                f"{label}: the colour name /{display} is not one of the inks of its "
+                f"colour space ({', '.join(space.inks)})")
+        values = _operand_numbers(operands, op, label)
+        if len(values) != len(space.keys):
+            raise _PlateError(
+                f"{label}: {op.decode('latin-1')} has {len(values)} value(s) but the "
+                f"colour space has {len(space.keys)} component(s)")
+        return values
+    values = _operand_numbers(operands, op, label)
+    expected = _space_component_count(space)
+    if len(values) != expected:
+        raise _PlateError(
+            f"{label}: {op.decode('latin-1')} has {len(values)} value(s) but the "
+            f"colour space needs {expected}")
+    return values
+
+
+def _plan_stream(data: bytes, resources: Any, label: str,
+                 state: _ContentState) -> _StreamPlan:
+    """Tokenise one content stream and record every colour setting edit.
+
+    The original bytes are never changed; `edits` lists the byte ranges of the
+    colour setting operators. For a plate each range is replaced by a tint of
+    the plate's Separation colour space; everything else stays byte for byte.
+    """
+    from pypdf.generic import DictionaryObject
+
+    plan = _StreamPlan()
+    depth = 0
+    group_stack: list[str] = []
+    operands: list[tuple[str, bytes]] = []
+    operand_start: int | None = None
+    composite_start = 0
+    composite_parts: list[list[tuple[str, bytes]]] | None = None
+
+    def add_edit(start: int, end: int, kind: str, space: _Space,
+                 values: tuple[float, ...]) -> None:
+        plan.edits.append(_ColourEdit(start, end, kind, space, values))
+        plan.has_colour = True
+        _record_space(space, plan.usage, plan.inks, plan.previews)
+
+    def keep_operand(kind: str, raw: bytes, start: int, end: int) -> None:
+        nonlocal operand_start
+        if operand_start is None:
+            operand_start = start
+        operands.append((kind, raw))
+
+    def check_pattern_scn(operands_now: list[tuple[str, bytes]]) -> None:
+        pattern_name = None
+        for kind, raw in operands_now:
+            if kind == "name":
+                pattern_name = _decode_name(raw)
+                break
+        if pattern_name is None:
+            raise _PlateError(f"{label}: a pattern colour operator has no pattern name")
+        patterns = _resolve(_raw(resources, "/Pattern")) if resources is not None else None
+        if not isinstance(patterns, DictionaryObject):
+            raise _PlateError(
+                f"{label}: the pattern {pattern_name} is not defined in the resources")
+        pattern = _resolve(_raw(patterns, pattern_name))
+        if pattern is None:
+            raise _PlateError(
+                f"{label}: the pattern {pattern_name} is not defined in the resources")
+        ptype = int(_pdf_num(_raw(pattern, "/PatternType")) or 1)
+        paint = int(_pdf_num(_raw(pattern, "/PaintType")) or 1)
+        if ptype != 1:
+            raise _PlateError(
+                f"{label}: the pattern {pattern_name} is a shading pattern "
+                f"(PatternType {ptype}); only tiling patterns can be separated")
+        if paint != 1:
+            raise _PlateError(
+                f"{label}: the pattern {pattern_name} is an uncoloured tiling pattern "
+                f"(PaintType 2), which is not supported for a cylinder plate")
+
+    for tok_kind, tok_raw, start, end in _scan_content(data, label):
+        if tok_kind in ("[", "<<", "{") or tok_raw in (b"[", b"<<", b"{"):
+            if composite_parts is None:
+                composite_start = start
+                composite_parts = []
+            group_stack.append(tok_kind)
+            continue
+        if tok_kind in ("]", ">>", "}") or tok_raw in (b"]", b">>", b"}"):
+            if not group_stack:
+                raise _PlateError(f"{label}: unbalanced bracket in the content stream")
+            group_stack.pop()
+            if not group_stack and composite_parts is not None:
+                if operand_start is None:
+                    operand_start = composite_start
+                operands.append(("composite", data[composite_start:end]))
+                composite_parts = None
+            continue
+        if group_stack:
+            continue
+        if tok_kind in ("num", "name", "str", "hex"):
+            keep_operand(tok_kind, tok_raw, start, end)
+            continue
+        if tok_kind == "word":
+            text = tok_raw.decode("latin-1")
+            if text in _OPERAND_WORDS:
+                keep_operand("word", tok_raw, start, end)
+                continue
+            op = tok_raw
+            op_start = start
+            if op in (b"BI", b"ID", b"EI"):
+                raise _PlateError(
+                    f"{label}: inline images (BI) are not supported for a cylinder plate")
+            if op == b"sh":
+                raise _PlateError(
+                    f"{label}: shadings (sh) are not supported for a cylinder plate")
+            if op == b"q":
+                state.stack.append((state.fill, state.stroke))
+            elif op == b"Q":
+                if state.stack:
+                    state.fill, state.stroke = state.stack.pop()
+            elif op == b"cs" or op == b"CS":
+                which = "fill" if op == b"cs" else "stroke"
+                if len(operands) != 1 or operands[0][0] != "name":
+                    raise _PlateError(
+                        f"{label}: the operator {op.decode('latin-1')} needs one colour "
+                        f"space name")
+                space = _parse_space(_decode_name(operands[0][1]), resources)
+                if space.kind == "pattern":
+                    setattr(state, which, space)
+                else:
+                    values = _space_initial_values(space)
+                    setattr(state, which, space)
+                    add_edit(operand_start if operand_start is not None else op_start,
+                             end, which, space, values)
+            elif op in (b"sc", b"SC", b"scn", b"SCN"):
+                which = "fill" if op in (b"sc", b"scn") else "stroke"
+                space = getattr(state, which)
+                if space is None:
+                    raise _PlateError(
+                        f"{label}: {op.decode('latin-1')} is used before any colour "
+                        f"space is set in this stream")
+                if space.kind == "pattern":
+                    if op in (b"scn", b"SCN"):
+                        check_pattern_scn(operands)
+                    # coloured pattern: the pattern stream itself is rewritten
+                else:
+                    values = _component_values(space, operands, op, label)
+                    add_edit(operand_start if operand_start is not None else op_start,
+                             end, which, space, values)
+            elif op in _NUMERIC_COLOUR_OPS:
+                which, space_kind, expected = _NUMERIC_COLOUR_OPS[op]
+                values = _operand_numbers(operands, op, label)
+                if len(values) != expected:
+                    raise _PlateError(
+                        f"{label}: the operator {op.decode('latin-1')} needs {expected} "
+                        f"value(s), found {len(values)}")
+                space = _DEVICE_SPACES[space_kind]
+                setattr(state, which, space)
+                add_edit(operand_start if operand_start is not None else op_start,
+                         end, which, space, values)
+            operands = []
+            operand_start = None
+        # any other operator or operand word is ignored
+    if group_stack:
+        raise _PlateError(f"{label}: unbalanced brackets at the end of the content stream")
+    return plan
+
+
+def _apply_edits(data: bytes, plan: _StreamPlan, plate: Any) -> bytes:
+    """Rewrite one decoded content stream for one plate."""
+    parts: list[bytes] = []
+    pos = 0
+    for edit in plan.edits:
+        if edit.start < pos:
+            raise _PlateError("the content stream edits overlap")
+        parts.append(data[pos:edit.start])
+        tint = _tint_for(edit.space, edit.values, plate.key)
+        if edit.kind == "fill":
+            parts.append(f"/ForgePlate cs {_fmt_number(tint)} scn".encode("ascii"))
+        else:
+            parts.append(f"/ForgePlate CS {_fmt_number(tint)} SCN".encode("ascii"))
+        pos = edit.end
+    parts.append(data[pos:])
+    return b"".join(parts)
+
+
+# --- ink mapping -----------------------------------------------------------
+
+
+def _pantone_token(name: Any) -> str | None:
+    """The ink code of a Pantone style name: 'P 265' and 'PANTONE 265 C' -> '265'."""
+    text = str(name or "").strip().upper()
+    if not text:
+        return None
+    match = re.match(r"^PANTONE\b[\s._-]*", text)
+    if match:
+        text = text[match.end():]
+    else:
+        match = re.match(r"^P(?=[\s._-]|\d)", text)
+        if not match:
+            return None
+        text = text[match.end():]
+    text = re.sub(r"[\s._-]+[CU]$", "", text)
+    tokens = [token for token in re.split(r"[^A-Z0-9]+", text) if token]
+    if not tokens:
+        return None
+    tokens = [str(int(token)) if token.isdigit() else token for token in tokens]
+    return "".join(tokens)
+
+
+def _usable_ink(key: str) -> bool:
+    """An ink that can be printed on a cylinder (not a Kre approval ink)."""
+    return (key not in ("none", "__all__", "")
+            and key not in TECHNICAL_INK_KEYS and not key.startswith("kre"))
+
+
+def _available_inks(ink_names: dict[str, str]) -> str:
+    names = sorted({display for key, display in ink_names.items() if _usable_ink(key)},
+                   key=lambda s: s.lower())
+    return ", ".join(names) if names else "none"
+
+
+def _match_order_color(order_color: str, ink_names: dict[str, str],
+                       ink_map: dict[str, str]) -> str:
+    """The artwork ink key of an order colour, or a clear error."""
+    color = str(order_color or "").strip()
+    nk = normalise(color)
+    if nk in ink_map:
+        wanted = ink_map[nk]
+        target = normalise(wanted)
+        if _usable_ink(target) and target in ink_names:
+            return target
+        raise _PlateError(
+            f"the ink map sends the order colour '{color}' to '{wanted}', but the "
+            f"artwork has no such ink (artwork inks: {_available_inks(ink_names)}); "
+            f"fix the ink_map entry in profiles.json")
+    if _usable_ink(nk) and nk in ink_names:
+        return nk
+    token = _pantone_token(color)
+    if token:
+        matches = sorted({key for key, display in ink_names.items()
+                          if _usable_ink(key)
+                          and (_pantone_token(display) == token or key == token)})
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            names = ", ".join(sorted(ink_names[key] for key in matches))
+            raise _PlateError(
+                f"the order colour '{color}' matches more than one ink in the artwork "
+                f"({names}); add an explicit '{color}' entry to ink_map in profiles.json")
+    raise _PlateError(
+        f"the order colour '{color}' does not match any ink in the artwork "
+        f"(artwork inks: {_available_inks(ink_names)}); add a '{color}' entry to "
+        f"ink_map in profiles.json that names the artwork ink")
+
+
+@dataclass
+class _Plate:
+    index: int
+    cylinder: int | None
+    order_color: str
+    row: int
+    key: str
+    ink_name: str
+    process: bool
+    preview: tuple[float, float, float, float]
+
+    @property
+    def is_white(self) -> bool:
+        return self.key == "white"
+
+
+# --- source analysis -------------------------------------------------------
+
+
+@dataclass
+class _ImagePlan:
+    key: tuple
+    label: str
+    space: _Space | None
+    is_mask: bool
+
+
+@dataclass
+class _SourceContext:
+    """Everything read once from one source page for all of its plates."""
+    page: Any
+    resources: Any
+    source_page: int
+    content_plans: list[_StreamPlan] = field(default_factory=list)
+    form_plans: dict[tuple, _StreamPlan] = field(default_factory=dict)
+    pattern_plans: dict[tuple, _StreamPlan] = field(default_factory=dict)
+    image_plans: dict[tuple, _ImagePlan] = field(default_factory=dict)
+    objects: dict[tuple, Any] = field(default_factory=dict)
+    refs: dict[tuple, Any] = field(default_factory=dict)
+    labels: dict[tuple, str] = field(default_factory=dict)
+    form_own_resources: dict[tuple, bool] = field(default_factory=dict)
+    pattern_own_resources: dict[tuple, bool] = field(default_factory=dict)
+    form_resources: dict[tuple, Any] = field(default_factory=dict)
+    pattern_resources: dict[tuple, Any] = field(default_factory=dict)
+    form_entry: dict[tuple, tuple[Any, Any]] = field(default_factory=dict)
+    ink_names: dict[str, str] = field(default_factory=dict)
+    previews: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
+    usage: set[str] = field(default_factory=set)
+
+    def merge(self, plan: _StreamPlan) -> None:
+        for key, display in plan.inks.items():
+            self.ink_names.setdefault(key, display)
+        for key, preview in plan.previews.items():
+            self.previews.setdefault(key, preview)
+        self.usage.update(plan.usage)
+
+
+def _indirect_key(raw: Any, obj: Any, label: str) -> tuple:
+    if isinstance(raw, IndirectObject):
+        return ("ref", raw.idnum, raw.generation, id(raw.pdf))
+    raise _PlateError(
+        f"{label}: an XObject or pattern is not stored as an indirect object, "
+        f"which is not supported")
+
+
+def _read_decoded(stream: Any, label: str) -> bytes:
+    try:
+        data = stream.get_data()
+    except Exception as exc:
+        raise _PlateError(f"{label}: the stream cannot be read: {exc}")
+    try:
+        if getattr(stream, "decoded_self", None) is not None:
+            stream.decoded_self = None
+    except Exception:
+        pass
+    if not isinstance(data, (bytes, bytearray)):
+        raise _PlateError(f"{label}: the stream has no data")
+    return bytes(data)
+
+
+def _plan_image(obj: Any, resources: Any, key: tuple, label: str) -> _ImagePlan:
+    is_mask = _pdf_bool(_raw(obj, "/ImageMask"))
+    if is_mask:
+        return _ImagePlan(key=key, label=label, space=None, is_mask=True)
+    cs_raw = _raw(obj, "/ColorSpace")
+    if cs_raw is None:
+        raise _PlateError(f"{label}: the image has no /ColorSpace")
+    space = _parse_space(cs_raw, resources)
+    if space.kind == "pattern":
+        raise _PlateError(f"{label}: an image cannot be painted in a pattern colour space")
+    return _ImagePlan(key=key, label=label, space=space, is_mask=False)
+
+
+def _collect_resources(res: Any, ctx: _SourceContext, seen: set[tuple],
+                       label: str, form_data: dict[tuple, bytes],
+                       pattern_data: dict[tuple, bytes]) -> None:
+    """Find every form, pattern and image reachable from a resource dict."""
+    if not isinstance(res, DictionaryObject):
+        return
+    xobjects = _resolve(_raw(res, "/XObject"))
+    if isinstance(xobjects, DictionaryObject):
+        for name in list(xobjects.keys()):
+            xraw = _raw(xobjects, name)
+            xobj = _resolve(xraw)
+            if not isinstance(xobj, DictionaryObject):
+                continue
+            subtype = _decode_name(_resolve(_raw(xobj, "/Subtype")) or "")
+            child_label = f"{label}{_decode_name(name)}"
+            if subtype == "/Image":
+                key = _indirect_key(xraw, xobj, child_label)
+                if key in ctx.image_plans:
+                    continue
+                ctx.refs[key] = xraw
+                ctx.objects[key] = xobj
+                ctx.labels[key] = f"{child_label} (image)"
+                plan = _plan_image(xobj, res, key, ctx.labels[key])
+                ctx.image_plans[key] = plan
+                if plan.space is not None:
+                    _record_space(plan.space, ctx.usage, ctx.ink_names, ctx.previews)
+            elif subtype == "/Form":
+                key = _indirect_key(xraw, xobj, child_label)
+                if key in ctx.form_resources:
+                    continue
+                ctx.refs[key] = xraw
+                ctx.objects[key] = xobj
+                ctx.labels[key] = child_label
+                own_raw = _raw(xobj, "/Resources")
+                own = _resolve(own_raw) if own_raw is not None else None
+                has_own = isinstance(own, DictionaryObject)
+                ctx.form_own_resources[key] = has_own
+                ctx.form_resources[key] = own if has_own else res
+                form_data[key] = _read_decoded(xobj, child_label)
+                if has_own and key not in seen:
+                    _collect_resources(own, ctx, seen | {key}, child_label,
+                                       form_data, pattern_data)
+            # /PS and unknown subtypes are left as they are
+    patterns = _resolve(_raw(res, "/Pattern"))
+    if isinstance(patterns, DictionaryObject):
+        for name in list(patterns.keys()):
+            praw = _raw(patterns, name)
+            pobj = _resolve(praw)
+            if not isinstance(pobj, DictionaryObject):
+                continue
+            plabel = f"{label} pattern {_decode_name(name)}"
+            key = _indirect_key(praw, pobj, plabel)
+            if key in ctx.pattern_resources:
+                continue
+            ctx.refs[key] = praw
+            ctx.objects[key] = pobj
+            ctx.labels[key] = plabel
+            ptype = int(_pdf_num(_resolve(_raw(pobj, "/PatternType"))) or 1)
+            if ptype != 1:
+                raise _PlateError(
+                    f"{plabel}: shading patterns (PatternType {ptype}) are not supported "
+                    f"for a cylinder plate")
+            paint = int(_pdf_num(_resolve(_raw(pobj, "/PaintType"))) or 1)
+            if paint != 1:
+                raise _PlateError(
+                    f"{plabel}: uncoloured tiling patterns (PaintType 2) are not "
+                    f"supported for a cylinder plate")
+            own_raw = _raw(pobj, "/Resources")
+            own = _resolve(own_raw) if own_raw is not None else None
+            has_own = isinstance(own, DictionaryObject)
+            ctx.pattern_own_resources[key] = has_own
+            ctx.pattern_resources[key] = own if has_own else res
+            pattern_data[key] = _read_decoded(pobj, plabel)
+            if has_own and key not in seen:
+                _collect_resources(own, ctx, seen | {key}, plabel,
+                                   form_data, pattern_data)
+
+
+@dataclass
+class _Prescan:
+    do_calls: list[tuple[tuple, Any, Any]] = field(default_factory=list)
+    needs_fill: bool = False
+    needs_stroke: bool = False
+
+
+def _prescan_stream(data: bytes, resources: Any, label: str,
+                    state: _ContentState) -> _Prescan:
+    """Follow the colour space state through one stream and note form calls.
+
+    Only the colour space matters here, not its value: a form that sets a
+    tint with sc/scn before setting its own colour space uses the colour
+    space of its caller. The form is later rewritten with that inherited
+    space, so its tint values can be computed for every plate.
+    """
+    scan = _Prescan()
+    group_stack: list[str] = []
+    operands: list[tuple[str, bytes]] = []
+    for tok_kind, tok_raw, start, end in _scan_content(data, label):
+        if tok_kind in ("[", "<<", "{") or tok_raw in (b"[", b"<<", b"{"):
+            group_stack.append(tok_kind)
+            continue
+        if tok_kind in ("]", ">>", "}") or tok_raw in (b"]", b">>", b"}"):
+            if group_stack:
+                group_stack.pop()
+            continue
+        if group_stack:
+            continue
+        if tok_kind in ("num", "name", "str", "hex"):
+            operands.append((tok_kind, tok_raw))
+            continue
+        if tok_kind != "word":
+            continue
+        text = tok_raw.decode("latin-1")
+        if text in _OPERAND_WORDS:
+            operands.append(("word", tok_raw))
+            continue
+        op = tok_raw
+        if op == b"q":
+            state.stack.append((state.fill, state.stroke))
+        elif op == b"Q":
+            if state.stack:
+                state.fill, state.stroke = state.stack.pop()
+        elif op in (b"cs", b"CS"):
+            if not operands or operands[-1][0] != "name":
+                raise _PlateError(
+                    f"{label}: the operator {op.decode('latin-1')} needs one colour "
+                    f"space name")
+            space = _parse_space(_decode_name(operands[-1][1]), resources)
+            setattr(state, "fill" if op == b"cs" else "stroke", space)
+        elif op in _NUMERIC_COLOUR_OPS:
+            which, space_kind, _n = _NUMERIC_COLOUR_OPS[op]
+            setattr(state, which, _DEVICE_SPACES[space_kind])
+        elif op in (b"sc", b"SC", b"scn", b"SCN"):
+            which = "fill" if op in (b"sc", b"scn") else "stroke"
+            if getattr(state, which) is None:
+                if which == "fill":
+                    scan.needs_fill = True
+                else:
+                    scan.needs_stroke = True
+        elif op == b"Do" and operands and operands[-1][0] == "name":
+            raw_name = _decode_name(operands[-1][1])
+            xobjects = _resolve(_raw(resources, "/XObject"))
+            if isinstance(xobjects, DictionaryObject):
+                xraw = _raw(xobjects, raw_name)
+                xobj = _resolve(xraw)
+                if isinstance(xobj, DictionaryObject) and \
+                        _decode_name(_resolve(_raw(xobj, "/Subtype")) or "") == "/Form":
+                    if isinstance(xraw, IndirectObject):
+                        key = ("ref", xraw.idnum, xraw.generation, id(xraw.pdf))
+                        scan.do_calls.append((key, state.fill, state.stroke))
+        operands = []
+    if group_stack:
+        raise _PlateError(f"{label}: unbalanced brackets in the content stream")
+    return scan
+
+
+def _space_same(a: Any, b: Any) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    try:
+        return bool(a == b)
+    except Exception:
+        return False
+
+
+def _space_label(space: Any) -> str:
+    if space is None:
+        return "inherited"
+    if space.kind == "components":
+        return "/" + "/".join(space.inks)
+    if space.kind == "pattern":
+        return "/Pattern"
+    return "/" + space.kind
+
+
+def _distinct_spaces(spaces: list[Any]) -> list[Any]:
+    out: list[Any] = []
+    for space in spaces:
+        if not any(_space_same(space, seen) for seen in out):
+            out.append(space)
+    return out
+
+
+def _analyse_source_page(page: Any, source_index: int) -> _SourceContext:
+    resources = _resolve(_raw(page, "/Resources"))
+    if not isinstance(resources, DictionaryObject):
+        resources = DictionaryObject()
+    ctx = _SourceContext(page=page, resources=resources, source_page=source_index)
+
+    # 1. decode the page content streams and find all reachable resources
+    contents_raw = _raw(page, "/Contents")
+    resolved = _resolve(contents_raw)
+    items: list[Any] = []
+    if isinstance(resolved, ArrayObject) or (
+            isinstance(resolved, list) and not isinstance(resolved, DictionaryObject)):
+        items = [_arr(resolved, i) for i in range(len(resolved))]
+    elif resolved is not None:
+        items = [contents_raw]
+    page_streams: list[tuple[bytes, str]] = []
+    for index, item in enumerate(items):
+        stream = _resolve(item)
+        if not isinstance(stream, DictionaryObject):
+            raise _PlateError(
+                f"page {source_index}: content stream {index + 1} cannot be read")
+        data = _read_decoded(stream, f"page {source_index} content {index + 1}")
+        page_streams.append((data, f"page {source_index} content {index + 1}"))
+    form_data: dict[tuple, bytes] = {}
+    pattern_data: dict[tuple, bytes] = {}
+    _collect_resources(resources, ctx, set(), "", form_data, pattern_data)
+
+    # 2. prescan: which colour space flows into every form?
+    page_state = _ContentState(fill=_DEVICE_SPACES["gray"], stroke=_DEVICE_SPACES["gray"])
+    page_scan = _Prescan()
+    for data, label in page_streams:
+        scan = _prescan_stream(data, resources, label, page_state)
+        page_scan.do_calls.extend(scan.do_calls)
+    prescans: dict[tuple, _Prescan] = {}
+    for key, data in form_data.items():
+        prescans[key] = _prescan_stream(
+            data, ctx.form_resources[key], ctx.labels.get(key, "form"),
+            _ContentState(fill=None, stroke=None))
+    pattern_calls: list[tuple[tuple, Any, Any]] = []
+    for key, data in pattern_data.items():
+        scan = _prescan_stream(
+            data, ctx.pattern_resources[key], ctx.labels.get(key, "pattern"),
+            _ContentState(fill=_DEVICE_SPACES["gray"], stroke=_DEVICE_SPACES["gray"]))
+        pattern_calls.extend(scan.do_calls)
+
+    # 3. propagate the inherited colour spaces down the form call graph
+    from collections import deque
+
+    call_contexts: dict[tuple, list[tuple[Any, Any]]] = {}
+    queue: deque[tuple[tuple, Any, Any]] = deque()
+    for key, fill, stroke in page_scan.do_calls:
+        queue.append((key, fill, stroke))
+    for key, fill, stroke in pattern_calls:
+        queue.append((key, fill, stroke))
+    steps = 0
+    while queue:
+        key, fill, stroke = queue.popleft()
+        steps += 1
+        if steps > 20000:
+            raise _PlateError(
+                "the form XObjects refer to each other in a loop; the plate cannot "
+                "be built")
+        known = call_contexts.setdefault(key, [])
+        if any(_space_same(fill, f) and _space_same(stroke, s) for f, s in known):
+            continue
+        known.append((fill, stroke))
+        scan = prescans.get(key)
+        if scan is None:
+            continue
+        for target, cf, cs in scan.do_calls:
+            queue.append((target,
+                          cf if cf is not None else fill,
+                          cs if cs is not None else stroke))
+    for key, scan in prescans.items():
+        if not (scan.needs_fill or scan.needs_stroke):
+            continue
+        known = call_contexts.get(key, [])
+        label = ctx.labels.get(key, "form")
+        if not known:
+            raise _PlateError(
+                f"{label}: the form sets a colour (sc/scn) before setting its colour "
+                f"space and it is not called from any page content; the plate cannot "
+                f"be built")
+        if scan.needs_fill:
+            fills = _distinct_spaces([fill for fill, _s in known])
+            if len(fills) > 1:
+                raise _PlateError(
+                    f"{label}: the form sets a fill colour with sc/scn without a colour "
+                    f"space of its own and is called with different inherited colour "
+                    f"spaces ({', '.join(_space_label(v) for v in fills)}); the plate "
+                    f"cannot be built without guessing")
+        if scan.needs_stroke:
+            strokes = _distinct_spaces([stroke for _f, stroke in known])
+            if len(strokes) > 1:
+                raise _PlateError(
+                    f"{label}: the form sets a stroke colour with SC/SCN without a "
+                    f"colour space of its own and is called with different inherited "
+                    f"colour spaces ({', '.join(_space_label(v) for v in strokes)}); "
+                    f"the plate cannot be built without guessing")
+        ctx.form_entry[key] = known[0]
+
+    # 4. plan every stream with the resolved colour spaces
+    page_state = _ContentState(fill=_DEVICE_SPACES["gray"], stroke=_DEVICE_SPACES["gray"])
+    for data, label in page_streams:
+        plan = _plan_stream(data, resources, label, page_state)
+        plan.data = data
+        ctx.content_plans.append(plan)
+        ctx.merge(plan)
+    for key, data in form_data.items():
+        entry_fill, entry_stroke = ctx.form_entry.get(key, (None, None))
+        plan = _plan_stream(data, ctx.form_resources[key],
+                            ctx.labels.get(key, "form"),
+                            _ContentState(fill=entry_fill, stroke=entry_stroke))
+        ctx.form_plans[key] = plan
+        ctx.merge(plan)
+    for key, data in pattern_data.items():
+        plan = _plan_stream(data, ctx.pattern_resources[key],
+                            ctx.labels.get(key, "pattern"),
+                            _ContentState(fill=_DEVICE_SPACES["gray"],
+                                          stroke=_DEVICE_SPACES["gray"]))
+        ctx.pattern_plans[key] = plan
+        ctx.merge(plan)
+    return ctx
+
+
+# --- per-plate stream, resource and image builder --------------------------
+
+
+def _edit_replacement(edit: _ColourEdit, plate: _Plate) -> bytes:
+    tint = _tint_for(edit.space, edit.values, plate.key)
+    if edit.kind == "fill":
+        return f"/ForgePlate cs {_fmt_number(tint)} scn".encode("ascii")
+    return f"/ForgePlate CS {_fmt_number(tint)} SCN".encode("ascii")
+
+
+class _PlateBuilder:
+    """Clones the resources of one page for one cylinder plate.
+
+    Every cache is per plate: a form, pattern or image that carries colour is
+    rewritten once for this plate and shared by all tiles that use it; an
+    object that carries no colour and no colour image is shared with the
+    writer's copy of the original.
+    """
+
+    def __init__(self, plate: _Plate, writer: Any, ctx: _SourceContext) -> None:
+        from pypdf.generic import (ArrayObject, DictionaryObject, FloatObject,
+                                   NameObject, NumberObject)
+
+        self.plate = plate
+        self.writer = writer
+        self.ctx = ctx
+        self.res_cache: dict[int, Any] = {}
+        self.form_cache: dict[tuple, Any] = {}
+        self.pattern_cache: dict[tuple, Any] = {}
+        self.image_cache: dict[tuple, Any] = {}
+        self.busy: set[tuple] = set()
+        self.blank_ref: Any = None
+
+        func = DictionaryObject({
+            NameObject("/FunctionType"): NumberObject(2),
+            NameObject("/Domain"): ArrayObject([NumberObject(0), NumberObject(1)]),
+            NameObject("/C0"): ArrayObject([FloatObject(0), FloatObject(0),
+                                           FloatObject(0), FloatObject(0)]),
+            NameObject("/C1"): ArrayObject([FloatObject(v) for v in plate.preview]),
+            NameObject("/N"): NumberObject(1),
+        })
+        func_ref = writer._add_object(func)
+        ink = plate.ink_name.replace("/", "-") or plate.key
+        cs_array = ArrayObject([
+            NameObject("/Separation"),
+            NameObject("/" + ink),
+            NameObject("/DeviceCMYK"),
+            func_ref,
+        ])
+        self.plate_cs_ref = writer._add_object(cs_array)
+
+    # -- resources ---------------------------------------------------------
+
+    def clone_resources(self, orig_res: Any) -> Any:
+        from pypdf.generic import DictionaryObject, NameObject
+
+        res = _resolve(orig_res)
+        if not isinstance(res, DictionaryObject):
+            res = DictionaryObject()
+        cache_key = id(res)
+        if cache_key in self.res_cache:
+            return self.res_cache[cache_key]
+        new_res = DictionaryObject()
+        ref = self.writer._add_object(new_res)
+        self.res_cache[cache_key] = ref
+
+        # every cloned resource dict knows the plate ink, even when the source
+        # dict had no /ColorSpace at all (a form or pattern that inherits its
+        # colour space from the caller)
+        cs_new = DictionaryObject()
+        cs_new[NameObject(PLATE_CS_KEY)] = self.plate_cs_ref
+
+        for key in list(res.keys()):
+            name = str(key)
+            raw_value = _raw(res, key)
+            if name == "/ColorSpace":
+                orig_cs = _resolve(raw_value)
+                if isinstance(orig_cs, DictionaryObject):
+                    for cs_key in list(orig_cs.keys()):
+                        if str(cs_key) == PLATE_CS_KEY:
+                            continue
+                        cs_new[NameObject(str(cs_key))] = _to_writer(_raw(orig_cs, cs_key), self.writer)
+            elif name == "/XObject":
+                orig_xo = _resolve(raw_value)
+                if isinstance(orig_xo, DictionaryObject):
+                    xo_new = DictionaryObject()
+                    for xname in list(orig_xo.keys()):
+                        xraw = _raw(orig_xo, xname)
+                        xobj = _resolve(xraw)
+                        subtype = _decode_name(_resolve(_raw(xobj, "/Subtype")) or "")
+                        if subtype == "/Image":
+                            new_ref = self.get_image(xname, xraw, xobj, res)
+                        elif subtype == "/Form":
+                            new_ref = self.get_form(xname, xraw, xobj, ref, res)
+                        else:
+                            new_ref = _to_writer(xraw, self.writer)
+                        xo_new[NameObject(str(xname))] = new_ref
+                    new_res[NameObject(name)] = xo_new
+                else:
+                    new_res[NameObject(name)] = _to_writer(raw_value, self.writer)
+            elif name == "/Pattern":
+                orig_pat = _resolve(raw_value)
+                if isinstance(orig_pat, DictionaryObject):
+                    pat_new = DictionaryObject()
+                    for pname in list(orig_pat.keys()):
+                        praw = _raw(orig_pat, pname)
+                        pobj = _resolve(praw)
+                        if isinstance(pobj, DictionaryObject):
+                            ptype = int(_pdf_num(_resolve(_raw(pobj, "/PatternType"))) or 1)
+                            if ptype != 1:
+                                raise _PlateError(
+                                    f"pattern {_decode_name(pname)}: shading patterns "
+                                    f"(PatternType {ptype}) are not supported")
+                            new_ref = self.get_pattern(pname, praw, pobj, ref)
+                        else:
+                            new_ref = _to_writer(praw, self.writer)
+                        pat_new[NameObject(str(pname))] = new_ref
+                    new_res[NameObject(name)] = pat_new
+                else:
+                    new_res[NameObject(name)] = _to_writer(raw_value, self.writer)
+            else:
+                new_res[NameObject(name)] = _to_writer(raw_value, self.writer)
+        new_res[NameObject("/ColorSpace")] = cs_new
+        return ref
+
+    # -- streams -----------------------------------------------------------
+
+    def _stream_payload(self, src_obj: Any, plan: _StreamPlan, label: str) -> tuple[bytes, bool]:
+        """Compressed stream bytes and whether a fresh FlateDecode applies."""
+        if plan.edits:
+            data = _read_decoded(src_obj, label)
+            rewritten = _apply_edits(data, plan, self.plate)
+            return _zlib.compress(rewritten, 6), True
+        raw = getattr(src_obj, "_data", None)
+        if isinstance(raw, (bytes, bytearray)):
+            return bytes(raw), False
+        data = _read_decoded(src_obj, label)
+        return _zlib.compress(data, 6), True
+
+    def get_form(self, name: Any, raw: Any, form_obj: Any, owner_res_ref: Any,
+                 owner_res: Any = None) -> Any:
+        from pypdf.generic import EncodedStreamObject, NameObject
+
+        label = f"form XObject {_decode_name(name)}"
+        key = _indirect_key(raw, form_obj, label)
+        if key in self.form_cache:
+            return self.form_cache[key]
+        if key in self.busy:
+            raise _PlateError(f"{label}: the form refers to itself")
+        plan = self.ctx.form_plans.get(key)
+        if plan is None:
+            own_raw = _raw(form_obj, "/Resources")
+            own = _resolve(own_raw) if own_raw is not None else None
+            form_res = own if isinstance(own, DictionaryObject) \
+                else (owner_res if owner_res is not None else self.ctx.resources)
+            data = _read_decoded(form_obj, label)
+            entry_fill, entry_stroke = self.ctx.form_entry.get(key, (None, None))
+            plan = _plan_stream(data, form_res, label,
+                                _ContentState(fill=entry_fill, stroke=entry_stroke))
+            self.ctx.form_plans[key] = plan
+            self.ctx.form_own_resources[key] = isinstance(own, DictionaryObject)
+        self.busy.add(key)
+        try:
+            if self.ctx.form_own_resources.get(key):
+                own = _resolve(_raw(form_obj, "/Resources"))
+                res_ref = self.clone_resources(own)
+            else:
+                res_ref = owner_res_ref
+            data_bytes, rewritten = self._stream_payload(form_obj, plan, label)
+            new_form = EncodedStreamObject()
+            new_form._data = data_bytes
+            for skey in list(form_obj.keys()):
+                sname = str(skey)
+                if sname in ("/Length", "/Filter", "/DecodeParms", "/Resources"):
+                    continue
+                new_form[NameObject(sname)] = _to_writer(_raw(form_obj, skey), self.writer)
+            if rewritten:
+                new_form[NameObject("/Filter")] = NameObject("/FlateDecode")
+            else:
+                for skey in ("/Filter", "/DecodeParms"):
+                    raw_value = _raw(form_obj, skey)
+                    if raw_value is not None:
+                        new_form[NameObject(skey)] = _to_writer(raw_value, self.writer)
+            new_form[NameObject("/Resources")] = res_ref
+            ref = self.writer._add_object(new_form)
+            self.form_cache[key] = ref
+            return ref
+        finally:
+            self.busy.discard(key)
+
+    def get_pattern(self, name: Any, raw: Any, pat_obj: Any, owner_res_ref: Any) -> Any:
+        from pypdf.generic import DictionaryObject, EncodedStreamObject, NameObject
+
+        label = f"pattern {_decode_name(name)}"
+        key = _indirect_key(raw, pat_obj, label)
+        if key in self.pattern_cache:
+            return self.pattern_cache[key]
+        if key in self.busy:
+            raise _PlateError(f"{label}: the pattern refers to itself")
+        plan = self.ctx.pattern_plans.get(key)
+        if plan is None:
+            own = _resolve(_raw(pat_obj, "/Resources"))
+            pres = own if isinstance(own, DictionaryObject) else self.ctx.resources
+            data = _read_decoded(pat_obj, label)
+            plan = _plan_stream(data, pres, label,
+                                _ContentState(fill=_DEVICE_SPACES["gray"],
+                                              stroke=_DEVICE_SPACES["gray"]))
+            self.ctx.pattern_plans[key] = plan
+            self.ctx.pattern_own_resources[key] = isinstance(own, DictionaryObject)
+        self.busy.add(key)
+        try:
+            if self.ctx.pattern_own_resources.get(key):
+                own = _resolve(_raw(pat_obj, "/Resources"))
+                res_ref = self.clone_resources(own)
+            else:
+                res_ref = owner_res_ref
+            data_bytes, rewritten = self._stream_payload(pat_obj, plan, label)
+            new_pat = EncodedStreamObject()
+            new_pat._data = data_bytes
+            for skey in list(pat_obj.keys()):
+                sname = str(skey)
+                if sname in ("/Length", "/Filter", "/DecodeParms", "/Resources"):
+                    continue
+                new_pat[NameObject(sname)] = _to_writer(_raw(pat_obj, skey), self.writer)
+            if rewritten:
+                new_pat[NameObject("/Filter")] = NameObject("/FlateDecode")
+            else:
+                for skey in ("/Filter", "/DecodeParms"):
+                    raw_value = _raw(pat_obj, skey)
+                    if raw_value is not None:
+                        new_pat[NameObject(skey)] = _to_writer(raw_value, self.writer)
+            new_pat[NameObject("/Resources")] = res_ref
+            ref = self.writer._add_object(new_pat)
+            self.pattern_cache[key] = ref
+            return ref
+        finally:
+            self.busy.discard(key)
+
+    # -- images ------------------------------------------------------------
+
+    def _blank_image(self) -> Any:
+        from pypdf.generic import (ArrayObject, EncodedStreamObject, NameObject,
+                                   NumberObject)
+
+        if self.blank_ref is not None:
+            return self.blank_ref
+        stream = EncodedStreamObject()
+        stream._data = _zlib.compress(b"\x00", 6)
+        stream[NameObject("/Type")] = NameObject("/XObject")
+        stream[NameObject("/Subtype")] = NameObject("/Image")
+        stream[NameObject("/Width")] = NumberObject(1)
+        stream[NameObject("/Height")] = NumberObject(1)
+        stream[NameObject("/BitsPerComponent")] = NumberObject(8)
+        stream[NameObject("/ColorSpace")] = self.plate_cs_ref
+        stream[NameObject("/Decode")] = ArrayObject([NumberObject(0), NumberObject(1)])
+        stream[NameObject("/Filter")] = NameObject("/FlateDecode")
+        self.blank_ref = self.writer._add_object(stream)
+        return self.blank_ref
+
+    def get_image(self, name: Any, raw: Any, img_obj: Any, owner_res: Any) -> Any:
+        label = f"image XObject {_decode_name(name)}"
+        key = _indirect_key(raw, img_obj, label)
+        if key in self.image_cache:
+            return self.image_cache[key]
+        plan = self.ctx.image_plans.get(key)
+        if plan is None:
+            plan = _plan_image(img_obj, owner_res, key, label)
+            self.ctx.image_plans[key] = plan
+
+        ref: Any
+        if plan.is_mask:
+            # a stencil mask paints with the current fill colour, which is
+            # already the plate tint; the mask itself stays untouched
+            ref = raw.clone(self.writer)
+        else:
+            space = plan.space
+            target = self.plate.key
+            mode = None
+            channel = 0
+            comps = 1
+            blank = False
+            keep = False
+            if space.kind == "components":
+                keys = list(space.keys)
+                if target in keys:
+                    if len(keys) == 1:
+                        keep = True
+                    else:
+                        mode = "slice"
+                        channel = keys.index(target)
+                        comps = len(keys)
+                elif "__all__" in keys:
+                    mode = "slice"
+                    channel = keys.index("__all__")
+                    comps = len(keys)
+                else:
+                    blank = True
+            elif space.kind == "gray":
+                if target == "black":
+                    mode = "gray_black"
+                    comps = 1
+                else:
+                    blank = True
+            elif space.kind == "cmyk":
+                if target in ROLE_KEYS:
+                    mode = "slice"
+                    channel = ROLE_KEYS.index(target)
+                    comps = 4
+                else:
+                    blank = True
+            elif space.kind == "rgb":
+                if target in ROLE_KEYS:
+                    mode = "rgb"
+                    channel = ROLE_KEYS.index(target)
+                    comps = 3
+                else:
+                    blank = True
+            elif space.kind == "indexed":
+                if target in ROLE_KEYS:
+                    raise _PlateError(
+                        f"{label}: Indexed images are not separated into a cylinder plate")
+                blank = True
+            else:
+                blank = True
+
+            if keep:
+                ref = raw.clone(self.writer)
+            elif blank:
+                ref = self._blank_image()
+            else:
+                ref = self._extract_image(plan, mode, channel, comps, img_obj)
+        self.image_cache[key] = ref
+        return ref
+
+    def _extract_image(self, plan: _ImagePlan, mode: str, channel: int, comps: int,
+                       img_obj: Any) -> Any:
+        from pypdf.generic import (ArrayObject, EncodedStreamObject, NameObject,
+                                   NumberObject)
+
+        label = plan.label
+        space = plan.space
+        mask_raw = _raw(img_obj, "/Mask")
+        if _resolve(mask_raw) is not None:
+            raise _PlateError(
+                f"{label}: the image carries a /Mask that cannot be separated without "
+                f"changing the artwork; the pass is stopped")
+        width = int(_pdf_num(_resolve(_raw(img_obj, "/Width"))) or 0)
+        height = int(_pdf_num(_resolve(_raw(img_obj, "/Height"))) or 0)
+        if width <= 0 or height <= 0:
+            raise _PlateError(f"{label}: the image has no usable size")
+        bpc = _pdf_num(_resolve(_raw(img_obj, "/BitsPerComponent")))
+        if bpc != 8:
+            raise _PlateError(
+                f"{label}: the image is {bpc} bit(s) per component; only 8-bit images "
+                f"are separated without re-sampling")
+        filter_raw = _resolve(_raw(img_obj, "/Filter"))
+        if filter_raw is None:
+            filters: list[str] = []
+        elif isinstance(filter_raw, (ArrayObject, list)):
+            filters = [_decode_name(_resolve(item)) for item in filter_raw]
+        else:
+            filters = [_decode_name(filter_raw)]
+        if filters in ([], ["/FlateDecode"], ["/Fl"]):
+            inflate = bool(filters)
+        else:
+            raise _PlateError(
+                f"{label}: the image is compressed with {', '.join(filters)}, which "
+                f"cannot be separated channel by channel")
+        parms_raw = _raw(img_obj, "/DecodeParms")
+        parms = _resolve(parms_raw)
+        if isinstance(parms, (ArrayObject, list)):
+            parms = _resolve(list.__getitem__(parms, 0)) if len(parms) else None
+        if parms is not None:
+            predictor = int(_pdf_num(_resolve(_raw(parms, "/Predictor"))) or 1)
+            if predictor > 1:
+                raise _PlateError(
+                    f"{label}: the image uses a predictor ({predictor}) that is not "
+                    f"supported for channel separation")
+        decode_raw = _resolve(_raw(img_obj, "/Decode"))
+        decode: list[float] | None = None
+        if decode_raw is not None:
+            if not isinstance(decode_raw, (ArrayObject, list)):
+                raise _PlateError(f"{label}: the image has an invalid /Decode array")
+            decode = [float(_pdf_num(item) or 0.0) for item in decode_raw]
+        src_comps = _space_component_count(space)
+        if decode is not None and len(decode) != 2 * src_comps:
+            raise _PlateError(
+                f"{label}: the image /Decode array has {len(decode)} value(s) but "
+                f"{src_comps} component(s) need {2 * src_comps}")
+
+        def decoded(index: int, sample: int) -> float:
+            value = sample / 255.0
+            if decode is None:
+                return value
+            low = decode[2 * index]
+            high = decode[2 * index + 1]
+            return low + value * (high - low)
+
+        table: bytes | None = None
+        if mode != "rgb":
+            out_table = bytearray(256)
+            for sample in range(256):
+                if mode == "gray_black":
+                    tint = 1.0 - decoded(0, sample)
+                else:
+                    tint = decoded(channel, sample)
+                out_table[sample] = int(round(_clamp01(tint) * 255.0))
+            table = bytes(out_table)
+        else:
+            role_index = channel
+
+        raw_data = getattr(img_obj, "_data", None)
+        if not isinstance(raw_data, (bytes, bytearray)):
+            raw_data = _read_decoded(img_obj, label)
+        raw_data = bytes(raw_data)
+        src_row = width * src_comps
+        expected = src_row * height
+        if inflate and src_row <= 0:
+            raise _PlateError(f"{label}: the image has no data size")
+
+        compressor = _zlib.compressobj(6)
+        out_chunks: list[bytes] = []
+        row_buffer = bytearray()
+        produced = 0
+
+        def consume(chunk: bytes) -> None:
+            nonlocal produced
+            produced += len(chunk)
+            if produced > expected:
+                raise _PlateError(
+                    f"{label}: the image data is larger than its {width} x {height} "
+                    f"size; the image cannot be separated")
+            row_buffer.extend(chunk)
+            while len(row_buffer) >= src_row:
+                row = bytes(row_buffer[:src_row])
+                del row_buffer[:src_row]
+                if mode == "rgb":
+                    out_row = bytearray(width)
+                    for x in range(width):
+                        r = decoded(0, row[3 * x])
+                        g = decoded(1, row[3 * x + 1])
+                        b = decoded(2, row[3 * x + 2])
+                        cmyk = _rgb_to_cmyk(r, g, b)
+                        out_row[x] = int(round(_clamp01(cmyk[role_index]) * 255.0))
+                    out_bytes = bytes(out_row)
+                elif comps == 1:
+                    out_bytes = row.translate(table)
+                else:
+                    out_bytes = row[channel::comps].translate(table)
+                    if len(out_bytes) != width:
+                        raise _PlateError(f"{label}: the image row has an unexpected width")
+                piece = compressor.compress(out_bytes)
+                if piece:
+                    out_chunks.append(piece)
+
+        if inflate:
+            decompressor = _zlib.decompressobj()
+
+            def feed(block: bytes) -> None:
+                data = decompressor.decompress(block, IMAGE_OUT_CHUNK)
+                while True:
+                    if data:
+                        consume(data)
+                    if decompressor.unconsumed_tail:
+                        data = decompressor.decompress(decompressor.unconsumed_tail,
+                                                       IMAGE_OUT_CHUNK)
+                    else:
+                        break
+
+            try:
+                for offset in range(0, len(raw_data), IMAGE_CHUNK):
+                    feed(raw_data[offset:offset + IMAGE_CHUNK])
+                tail = decompressor.flush()
+            except _PlateError:
+                raise
+            except Exception as exc:
+                raise _PlateError(f"{label}: the image data cannot be decompressed: {exc}")
+            if tail:
+                consume(tail)
+            if not decompressor.eof:
+                raise _PlateError(f"{label}: the compressed image data is truncated")
+        else:
+            for offset in range(0, len(raw_data), IMAGE_CHUNK):
+                consume(raw_data[offset:offset + IMAGE_CHUNK])
+        if row_buffer or produced != expected:
+            raise _PlateError(
+                f"{label}: the image data is {produced} byte(s) but its {width} x "
+                f"{height} size needs {expected}; the image cannot be separated")
+        out_chunks.append(compressor.flush())
+
+        stream = EncodedStreamObject()
+        stream._data = b"".join(out_chunks)
+        stream[NameObject("/Type")] = NameObject("/XObject")
+        stream[NameObject("/Subtype")] = NameObject("/Image")
+        stream[NameObject("/Width")] = NumberObject(width)
+        stream[NameObject("/Height")] = NumberObject(height)
+        stream[NameObject("/BitsPerComponent")] = NumberObject(8)
+        stream[NameObject("/ColorSpace")] = self.plate_cs_ref
+        stream[NameObject("/Decode")] = ArrayObject([NumberObject(0), NumberObject(1)])
+        stream[NameObject("/Filter")] = NameObject("/FlateDecode")
+        for copy_key in ("/SMask", "/OC", "/Intent", "/Interpolate"):
+            raw_value = _raw(img_obj, copy_key)
+            if raw_value is not None:
+                stream[NameObject(copy_key)] = _to_writer(raw_value, self.writer)
+        return self.writer._add_object(stream)
+
+    # -- page body ---------------------------------------------------------
+
+    def body_stream(self) -> Any:
+        from pypdf.generic import EncodedStreamObject, NameObject
+
+        initial = 1.0 if self.plate.key == "black" else 0.0
+        compressor = _zlib.compressobj(6)
+        chunks: list[bytes] = []
+        prefix = (f"/ForgePlate cs {_fmt_number(initial)} scn "
+                  f"/ForgePlate CS {_fmt_number(initial)} SCN\n").encode("ascii")
+        piece = compressor.compress(prefix)
+        if piece:
+            chunks.append(piece)
+        for plan in self.ctx.content_plans:
+            data = plan.data or b""
+            view = memoryview(data)
+            pos = 0
+            for edit in plan.edits:
+                if edit.start < pos:
+                    raise _PlateError("the content stream edits overlap")
+                if edit.start > pos:
+                    piece = compressor.compress(view[pos:edit.start])
+                    if piece:
+                        chunks.append(piece)
+                piece = compressor.compress(_edit_replacement(edit, self.plate))
+                if piece:
+                    chunks.append(piece)
+                pos = edit.end
+            if pos < len(data):
+                piece = compressor.compress(view[pos:])
+                if piece:
+                    chunks.append(piece)
+            piece = compressor.compress(b"\n")
+            if piece:
+                chunks.append(piece)
+        chunks.append(compressor.flush())
+        stream = EncodedStreamObject()
+        stream._data = b"".join(chunks)
+        stream[NameObject("/Filter")] = NameObject("/FlateDecode")
+        return self.writer._add_object(stream)
+
+
+# --- plate flow ------------------------------------------------------------
+
+
+def _ocg_names(reader: Any) -> list[str]:
+    names: list[str] = []
+    try:
+        root = reader.trailer["/Root"]
+        ocp = _resolve(_raw(root, "/OCProperties"))
+        if ocp is None:
+            return names
+        ocgs = _resolve(_raw(ocp, "/OCGs"))
+        if not isinstance(ocgs, (list, ArrayObject)):
+            return names
+        for item in ocgs:
+            obj = _resolve(item)
+            if obj is not None:
+                name = _resolve(_raw(obj, "/Name"))
+                if name is not None:
+                    names.append(str(name))
+    except Exception:
+        pass
+    return names
+
+
+def _plates_from_spec(spec: dict[str, Any], ink_names: dict[str, str],
+                      previews: dict[str, tuple[float, float, float, float]],
+                      ink_map: dict[str, str]) -> list[_Plate]:
+    separations = [sep for sep in (spec.get("separations") or []) if isinstance(sep, dict)]
+    if not separations:
+        raise _PlateError("the job spec has no cylinder colour rows (separations)")
+    ordered = sorted(separations, key=lambda item: (
+        item.get("cylinder") is None,
+        item.get("cylinder") if isinstance(item.get("cylinder"), (int, float)) else 0,
+        item.get("row") if isinstance(item.get("row"), (int, float)) else 0,
+    ))
+    seen_cylinders: set[int] = set()
+    plates: list[_Plate] = []
+    for index, sep in enumerate(ordered):
+        cylinder_raw = sep.get("cylinder")
+        try:
+            cylinder = int(cylinder_raw) if cylinder_raw is not None else None
+        except (TypeError, ValueError):
+            cylinder = None
+        order_color = str(sep.get("color") or "").strip()
+        if cylinder is None:
+            raise _PlateError(
+                f"the colour row {sep.get('row', index + 1)} ({order_color or 'no colour'}) "
+                f"has no cylinder number; the plate order is unknown")
+        if cylinder in seen_cylinders:
+            raise _PlateError(f"two colour rows use cylinder {cylinder}")
+        seen_cylinders.add(cylinder)
+        key = _match_order_color(order_color, ink_names, ink_map)
+        process = key in ROLE_KEYS
+        ink_name = ink_names.get(key) or PROCESS_NAMES.get(key, key)
+        if process:
+            preview = PROCESS_PREVIEW[key]
+        elif key == "white":
+            preview = previews.get(key, (0.0, 0.0, 0.0, 0.0))
+        else:
+            preview = previews.get(key, (0.0, 0.0, 0.0, 0.5))
+        plates.append(_Plate(index=index, cylinder=cylinder, order_color=order_color,
+                             row=int(sep.get("row") or index + 1), key=key,
+                             ink_name=ink_name, process=process, preview=preview))
+    return plates
+
+
+def _prune_unreachable(writer: Any) -> None:
+    try:
+        reachable = writer._find_reachable_objects()
+    except Exception:
+        return
+    for index in range(len(writer._objects)):
+        if index + 1 not in reachable:
+            writer._objects[index] = None
+
+
+def _run_plate_flow(result: Result, reader: Any, spec: dict[str, Any],
+                    profile: dict[str, Any], dst: Path, stamp: str,
+                    check_only: bool) -> None:
+    from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject,
+                               NameObject, RectangleObject)
+
+    target_w_mm = mm(spec.get("target_width_mm"))
+    target_h_mm = mm(spec.get("target_height_mm"))
+    if target_w_mm is None or target_w_mm <= 0:
+        raise _PlateError(
+            "the job spec has no target design size (target_width_mm); the artwork "
+            "cannot be scaled to the sales order repeat")
+    if target_h_mm is None or target_h_mm <= 0:
+        raise _PlateError(
+            "the job spec has no target design height (target_height_mm); the panel "
+            "cannot be laid out")
+    repeats = mm(spec.get("repeats"))
+    steps = mm(spec.get("steps"))
+    for label, value in (("repeats", repeats), ("steps", steps)):
+        if value is None or value < 1 or abs(value - round(value)) > 1e-6:
+            raise _PlateError(
+                f"the job spec {label} ({spec.get(label)}) is not a whole number of "
+                f"tiles of at least one; the panel cannot be laid out")
+    cols = int(round(repeats))  # type: ignore[arg-type]
+    rows = int(round(steps))    # type: ignore[arg-type]
+
+    panel_w_mm = mm(spec.get("panel_width_mm")) or mm(spec.get("material_width_mm")) \
+        or target_w_mm * cols
+    panel_h_mm = mm(spec.get("panel_height_mm")) or mm(spec.get("circumference_mm")) \
+        or target_h_mm * rows
+    if panel_w_mm <= 0 or panel_h_mm <= 0:
+        raise _PlateError("the job spec has no usable panel size (panel_width_mm / panel_height_mm)")
+
+    bleed_mm = mm(profile.get("bleed_mm")) or 0.0
+    safety_mm = mm(profile.get("safety_margin_mm")) or 0.0
+    source_pref = str(profile.get("design_box_source") or "trim").lower()
+    bleed_pt = bleed_mm * MM_TO_PT
+    safety_pt = safety_mm * MM_TO_PT
+    target_w_pt = target_w_mm * MM_TO_PT
+    target_h_pt = target_h_mm * MM_TO_PT
+    panel_w_pt = panel_w_mm * MM_TO_PT
+    panel_h_pt = panel_h_mm * MM_TO_PT
+
+    if abs(target_w_pt * cols - panel_w_pt) > 0.5 * MM_TO_PT:
+        result.warnings.append(
+            f"{cols} column(s) of the design tile cover {target_w_mm * cols:.2f} mm "
+            f"but the panel is {panel_w_mm:.2f} mm wide")
+    if abs(target_h_pt * rows - panel_h_pt) > 0.5 * MM_TO_PT:
+        result.warnings.append(
+            f"{rows} row(s) of the design tile cover {target_h_mm * rows:.2f} mm "
+            f"but the panel is {panel_h_mm:.2f} mm high")
+
+    ink_map: dict[str, str] = {}
+    raw_map = profile.get("ink_map") or {}
+    if isinstance(raw_map, dict):
+        for key, value in raw_map.items():
+            ink_map[normalise(key)] = str(value)
+
+    source_pages = list(reader.pages)
+    if len(source_pages) > 1:
+        result.warnings.append(
+            f"the artwork has {len(source_pages)} pages; each source page is laid out "
+            f"into its own plate pages in source order")
+    min_stroke_mm = mm(profile.get("min_stroke_mm")) or 0.0
+    min_text_pt = mm(profile.get("min_text_pt")) or 0.0
+    min_dpi = mm(profile.get("min_effective_dpi")) or 0.0
+
+    # analyse every source page once (ink inventory, content plans, quality checks)
+    contexts: list[_SourceContext] = []
+    base_infos: list[dict[str, Any]] = []
+    all_ink_names: dict[str, str] = {}
+    all_previews: dict[str, tuple[float, float, float, float]] = {}
+    all_usage: set[str] = set()
+    for page_index, src_page in enumerate(source_pages):
+        source_no = page_index + 1
+        rotation = _pdf_num(_resolve(_raw(src_page, "/Rotate"))) or 0.0
+        if abs(rotation % 360.0) > 0.01:
+            raise _PlateError(
+                f"page {source_no} is rotated by {rotation:g} degrees; a rotated page "
+                f"cannot be laid out into cylinder plates without changing the artwork")
+        media = _box_from(src_page, "mediabox")
+        if media is None:
+            raise _PlateError(f"page {source_no} has no usable MediaBox")
+        design_box: Box | None = None
+        box_used = "media"
+        if source_pref in ("trim", "auto"):
+            design_box = _box_from(src_page, "trimbox")
+            if design_box is not None:
+                box_used = "trim"
+        if design_box is None and source_pref in ("bleed", "auto", "trim"):
+            design_box = _box_from(src_page, "bleedbox")
+            if design_box is not None:
+                box_used = "bleed"
+        if design_box is None:
+            design_box = media
+            box_used = "media"
+        scale = target_w_pt / design_box.width
+        actual_h_pt = design_box.height * scale
+
+        info: dict[str, Any] = {
+            "source_page": source_no,
+            "design_box_source": box_used,
+            "scale": round(scale, 6),
+            "source_boxes_mm": {
+                "media": media.as_mm(),
+                "trim": (_box_from(src_page, "trimbox") or Box(0, 0, 0, 0)).as_mm(),
+                "bleed": (_box_from(src_page, "bleedbox") or Box(0, 0, 0, 0)).as_mm(),
+            },
+            "design_repeat_mm": {
+                "width": round(target_w_pt * PT_TO_MM, 3),
+                "height": round(actual_h_pt * PT_TO_MM, 3),
+                "requested_width": target_w_mm,
+                "requested_height": target_h_mm,
+            },
+        }
+        if abs(actual_h_pt - target_h_pt) > 0.5 * MM_TO_PT:
+            result.warnings.append(
+                f"page {source_no}: scaled height is {actual_h_pt * PT_TO_MM:.2f} mm "
+                f"but the sales order asks for {target_h_mm:.2f} mm; the width was "
+                f"matched exactly (the repeat around the cylinder), so the height "
+                f"difference is real"
+            )
+        src_bleed = min(
+            design_box.left - media.left,
+            media.right - design_box.right,
+            design_box.bottom - media.bottom,
+            media.top - design_box.top,
+        )
+        if src_bleed < 0:
+            src_bleed = 0.0
+        src_bleed_mm = src_bleed * PT_TO_MM
+        scaled_bleed_mm = src_bleed_mm * scale
+        info["source_bleed_mm"] = round(src_bleed_mm, 3)
+        info["scaled_source_bleed_mm"] = round(scaled_bleed_mm, 3)
+        if bleed_mm > 0 and scaled_bleed_mm + 0.01 < bleed_mm:
+            result.warnings.append(
+                f"page {source_no}: the source only carries {src_bleed_mm:.2f} mm of "
+                f"bleed ({scaled_bleed_mm:.2f} mm after scaling) but the profile asks "
+                f"for {bleed_mm:.2f} mm; the area outside the trim box in the output "
+                f"is empty")
+
+        analysis = analyse_page(src_page, scale, min_stroke_mm, min_text_pt)
+        images = analysis["images"]
+        info["images"] = images
+        if min_dpi > 0:
+            values = [dpi for image in images
+                      for dpi in image["effective_dpi"]
+                      if dpi > 0 and not image.get("placement_approximated")]
+            if images and not values:
+                info["resolution_measured"] = False
+                result.warnings.append(
+                    f"page {source_no}: the image resolution could not be measured "
+                    f"(the content stream is too big to read), so the check against "
+                    f"the {min_dpi:.0f} dpi of the profile was not made")
+            if values:
+                lowest = min(values)
+                info["lowest_effective_dpi"] = lowest
+                if lowest + 0.5 < min_dpi:
+                    result.warnings.append(
+                        f"page {source_no}: the lowest effective image resolution after "
+                        f"scaling is {lowest:.0f} dpi, below the {min_dpi:.0f} dpi the "
+                        f"profile asks for")
+        strokes = analysis["strokes"]
+        info["strokes"] = strokes
+        if min_stroke_mm > 0:
+            if not analysis["checked"]:
+                info["strokes_checked"] = False
+                result.warnings.append(
+                    f"page {source_no}: the line widths could not be measured (the "
+                    f"content stream is too big to read), so the check against the "
+                    f"{min_stroke_mm:.2f} mm engraving stylus was not made")
+            else:
+                thin = strokes.get("below_limit") or 0
+                if thin:
+                    result.warnings.append(
+                        f"page {source_no}: {thin} line(s) or solid feature(s) are "
+                        f"thinner than the {min_stroke_mm:.2f} mm engraving stylus "
+                        f"(the thinnest is {strokes.get('min_mm')} mm); they will not "
+                        f"hold ink on the cylinder")
+        text_info = analysis["text"]
+        info["text"] = text_info
+        if min_text_pt > 0 and analysis["checked"]:
+            small = text_info.get("below_limit") or 0
+            if small:
+                result.warnings.append(
+                    f"page {source_no}: {small} text run(s) are smaller than "
+                    f"{min_text_pt:.0f} pt (the smallest is {text_info.get('min_pt')} pt); "
+                    f"the stem of the letters will be thinner than the "
+                    f"{min_stroke_mm:.2f} mm stylus")
+
+        annots_raw = _raw(src_page, "/Annots")
+        annots = _resolve(annots_raw)
+        if isinstance(annots, (ArrayObject, list)) and len(annots):
+            result.warnings.append(
+                f"page {source_no}: {len(annots)} annotation(s) are not copied to the "
+                f"separated plate pages")
+        ctx = _analyse_source_page(src_page, source_no)
+        contexts.append(ctx)
+        base_infos.append({
+            "info": info, "media": media, "design_box": design_box, "scale": scale,
+            "actual_h_pt": actual_h_pt,
+        })
+        for key, display in ctx.ink_names.items():
+            all_ink_names.setdefault(key, display)
+        for key, preview in ctx.previews.items():
+            all_previews.setdefault(key, preview)
+        all_usage.update(ctx.usage)
+
+    plates = _plates_from_spec(spec, all_ink_names, all_previews, ink_map)
+    target_keys = {plate.key for plate in plates}
+    technical = [name for key, name in all_ink_names.items()
+                 if key not in target_keys and key not in ("none", "__all__")
+                 and key not in ROLE_KEYS
+                 and key not in TECHNICAL_INK_KEYS and not key.startswith("kre")]
+    ocg_layers = _ocg_names(reader)
+    white_in_artwork = "white" in all_usage
+    result.artwork = {
+        "artwork_inks": sorted({all_ink_names[k] for k in all_ink_names
+                                if k not in ("none", "__all__")}, key=str.lower),
+        "plates": [
+            {"cylinder": plate.cylinder, "order_color": plate.order_color,
+             "artwork_ink": plate.ink_name, "ink_key": plate.key,
+             "process": plate.process, "is_white": plate.is_white,
+             "row": plate.row}
+            for plate in plates
+        ],
+        "unassigned_artwork_inks": sorted(set(technical), key=str.lower),
+        "ocg_layers": ocg_layers,
+        "white_ink_in_artwork": white_in_artwork,
+        "white_ordered": "white" in target_keys,
+        "white_underprint_layer": any("white" in normalise(n) for n in ocg_layers),
+        "trap_layers": [n for n in ocg_layers if "trap" in normalise(n)],
+        "trap_distance_mm": profile.get("trap_distance_mm"),
+        "trap_note": (
+            "existing trap layers and the WHITE ink are kept as drawn; the prepress "
+            "does not add, remove or change trapping"),
+    }
+    for plate in plates:
+        if plate.key not in all_usage:
+            result.warnings.append(
+                f"cylinder {plate.cylinder} ({plate.order_color}) maps to "
+                f"{plate.ink_name}, but the artwork does not use that ink; the plate "
+                f"is empty")
+
+    if check_only:
+        # report only: still describe every output page and its boxes
+        for ctx, base in zip(contexts, base_infos):
+            for plate in plates:
+                result.pages.append(_plate_page_info(base, plate, cols, rows,
+                                                     panel_w_mm, panel_h_mm, bleed_pt,
+                                                     safety_pt, len(result.pages) + 1))
+        return
+
+    # the writer is only made when something is written: the analysis above
+    # also feeds --check, which must not copy a big document
+    writer = PdfWriter(clone_from=reader)
+    if reader.metadata:
+        try:
+            writer.add_metadata({k: str(v) for k, v in reader.metadata.items()
+                                 if v is not None})
+        except Exception:
+            pass
+
+    # the separated pages replace the original ones
+    while len(writer.pages):
+        writer.remove_page(0)
+
+    root = writer.root_object
+    for key in ("/Outlines", "/Names", "/Dests", "/OpenAction", "/AA", "/Threads",
+                "/StructTreeRoot", "/MarkInfo", "/AcroForm", "/PageLabels"):
+        try:
+            if key in root:
+                del root[key]
+        except Exception:
+            pass
+
+    trim_left = safety_pt + bleed_pt
+    trim_bottom = safety_pt + bleed_pt
+    trim_right = trim_left + panel_w_pt
+    trim_top = trim_bottom + panel_h_pt
+    bleed_left = safety_pt
+    bleed_bottom = safety_pt
+    bleed_right = bleed_left + panel_w_pt + 2 * bleed_pt
+    bleed_top = bleed_bottom + panel_h_pt + 2 * bleed_pt
+    media_right = bleed_right + safety_pt
+    media_top = bleed_top + safety_pt
+
+    suffix = DecodedStreamObject()
+    suffix.set_data(b"\nQ\n")
+    suffix_ref = writer._add_object(suffix)
+
+    out_page = 0
+    for ctx, base in zip(contexts, base_infos):
+        src_page = ctx.page
+        design_box = base["design_box"]
+        scale = base["scale"]
+        group_raw = _raw(src_page, "/Group")
+        for plate in plates:
+            builder = _PlateBuilder(plate, writer, ctx)
+            res_ref = builder.clone_resources(ctx.resources)
+            body_ref = builder.body_stream()
+            new_page = writer.add_blank_page(width=media_right, height=media_top)
+            out_page += 1
+            contents = ArrayObject()
+            for row in range(rows):
+                for col in range(cols):
+                    origin_x = trim_left + col * target_w_pt
+                    origin_y = trim_bottom + row * target_h_pt
+                    tx = origin_x - scale * design_box.left
+                    ty = origin_y - scale * design_box.bottom
+                    prefix = DecodedStreamObject()
+                    prefix.set_data((
+                        f"q {_fmt_number(scale)} 0 0 {_fmt_number(scale)} "
+                        f"{_fmt_number(tx)} {_fmt_number(ty)} cm\n"
+                    ).encode("ascii"))
+                    contents.append(writer._add_object(prefix))
+                    contents.append(body_ref)
+                    contents.append(suffix_ref)
+            new_page[NameObject("/Contents")] = contents
+            new_page[NameObject("/Resources")] = res_ref
+            if group_raw is not None:
+                group_obj = _to_writer(group_raw, writer)
+                if group_obj is not None:
+                    new_page[NameObject("/Group")] = group_obj
+            new_page.mediabox = RectangleObject((0, 0, media_right, media_top))
+            new_page.cropbox = RectangleObject((0, 0, media_right, media_top))
+            new_page.trimbox = RectangleObject((trim_left, trim_bottom, trim_right, trim_top))
+            new_page.bleedbox = RectangleObject((bleed_left, bleed_bottom, bleed_right, bleed_top))
+            new_page.artbox = RectangleObject((trim_left, trim_bottom, trim_right, trim_top))
+            info = _plate_page_info(base, plate, cols, rows, panel_w_mm, panel_h_mm,
+                                    bleed_pt, safety_pt, out_page)
+            info["output_boxes_mm"] = {
+                "media": Box(0, 0, media_right, media_top).as_mm(),
+                "trim": Box(trim_left, trim_bottom, trim_right, trim_top).as_mm(),
+                "bleed": Box(bleed_left, bleed_bottom, bleed_right, bleed_top).as_mm(),
+            }
+            result.pages.append(info)
+            del builder
+        # the decoded page content is no longer needed once every plate of
+        # this source page is written: let it go before the next page
+        for plan in ctx.content_plans:
+            plan.data = b""
+        ctx.page = None
+
+    if not result.ok:
+        return
+    title = f"{spec.get('job') or ''} {spec.get('source_filename') or ''}".strip()
+    result.output_intent = _apply_output_intent(writer, profile, title, stamp)
+    _prune_unreachable(writer)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".tmp")
+    with tmp.open("wb") as handle:
+        writer.write(handle)
+    tmp.replace(dst)
+
+
+def _plate_page_info(base: dict[str, Any], plate: _Plate, cols: int, rows: int,
+                     panel_w_mm: float, panel_h_mm: float, bleed_pt: float,
+                     safety_pt: float, page_no: int) -> dict[str, Any]:
+    info = dict(base["info"])
+    info.update({
+        "page": page_no,
+        "cylinder": plate.cylinder,
+        "order_color": plate.order_color,
+        "cylinder_row": plate.row,
+        "artwork_ink": plate.ink_name,
+        "ink_key": plate.key,
+        "process": plate.process,
+        "is_white": plate.is_white,
+        "color_space": f"/Separation /{plate.ink_name}",
+        "tiles": {"columns": cols, "rows": rows, "total": cols * rows},
+        "panel_mm": {"width": round(panel_w_mm, 3), "height": round(panel_h_mm, 3)},
+    })
+    # boxes for --check as well (same formula as the real pages)
+    trim_left = safety_pt + bleed_pt
+    trim_bottom = safety_pt + bleed_pt
+    panel_w_pt = panel_w_mm * MM_TO_PT
+    panel_h_pt = panel_h_mm * MM_TO_PT
+    media_right = panel_w_pt + 2 * bleed_pt + 2 * safety_pt
+    media_top = panel_h_pt + 2 * bleed_pt + 2 * safety_pt
+    info["output_boxes_mm"] = {
+        "media": Box(0, 0, media_right, media_top).as_mm(),
+        "trim": Box(trim_left, trim_bottom, trim_left + panel_w_pt,
+                    trim_bottom + panel_h_pt).as_mm(),
+        "bleed": Box(safety_pt, safety_pt, safety_pt + panel_w_pt + 2 * bleed_pt,
+                     safety_pt + panel_h_pt + 2 * bleed_pt).as_mm(),
+    }
+    return info
+
+
+# ---------------------------------------------------------------------------
 # the prepress itself
 # ---------------------------------------------------------------------------
 
@@ -673,10 +2896,80 @@ class Result:
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     output_intent: dict[str, Any] = field(default_factory=dict)
+    artwork: dict[str, Any] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
         return not self.errors
+
+
+def _build_artwork_report(reader: Any, spec: dict[str, Any],
+                          profile: dict[str, Any], result: Result) -> None:
+    """Build the artwork report block when separations are present.
+
+    Maps order colours to artwork inks and reports which cylinders have
+    usable artwork. All separations stay in ONE file - this is not a
+    per-cylinder split. The Ohio GT Vision 3 engraves from a single page
+    that carries all DeviceN / Separation colour spaces, just like the
+    artist's CorelDRAW file.
+    """
+    ink_map: dict[str, str] = {}
+    raw_map = profile.get("ink_map") or {}
+    if isinstance(raw_map, dict):
+        for key, value in raw_map.items():
+            ink_map[normalise(key)] = str(value)
+
+    source_pages = list(reader.pages)
+    all_ink_names: dict[str, str] = {}
+    all_previews: dict[str, tuple[float, float, float, float]] = {}
+    all_usage: set[str] = set()
+    for page_index, src_page in enumerate(source_pages):
+        ctx = _analyse_source_page(src_page, page_index + 1)
+        for key, display in ctx.ink_names.items():
+            all_ink_names.setdefault(key, display)
+        for key, preview in ctx.previews.items():
+            all_previews.setdefault(key, preview)
+        all_usage.update(ctx.usage)
+
+    plates = _plates_from_spec(spec, all_ink_names, all_previews, ink_map)
+    target_keys = {plate.key for plate in plates}
+
+    technical = [name for key, name in all_ink_names.items()
+                 if key not in target_keys and key not in ("none", "__all__")
+                 and key not in ROLE_KEYS
+                 and key not in TECHNICAL_INK_KEYS and not key.startswith("kre")]
+
+    ocg_layers = _ocg_names(reader)
+    white_in_artwork = "white" in all_usage
+
+    result.artwork = {
+        "artwork_inks": sorted({all_ink_names[k] for k in all_ink_names
+                                if k not in ("none", "__all__")}, key=str.lower),
+        "plates": [
+            {"cylinder": plate.cylinder, "order_color": plate.order_color,
+             "artwork_ink": plate.ink_name, "ink_key": plate.key,
+             "process": plate.process, "is_white": plate.is_white,
+             "row": plate.row}
+            for plate in plates
+        ],
+        "unassigned_artwork_inks": sorted(set(technical), key=str.lower),
+        "ocg_layers": ocg_layers,
+        "white_ink_in_artwork": white_in_artwork,
+        "white_ordered": "white" in target_keys,
+        "white_underprint_layer": any("white" in normalise(n) for n in ocg_layers),
+        "trap_layers": [n for n in ocg_layers if "trap" in normalise(n)],
+        "trap_distance_mm": profile.get("trap_distance_mm"),
+        "trap_note": (
+            "existing trap layers and the WHITE ink are kept as drawn; the prepress "
+            "does not add, remove or change trapping"),
+    }
+
+    for plate in plates:
+        if plate.key not in all_usage:
+            result.warnings.append(
+                f"cylinder {plate.cylinder} ({plate.order_color}) maps to "
+                f"{plate.ink_name}, but the artwork does not use that ink; the plate "
+                f"is empty")
 
 
 def prepress(
@@ -687,6 +2980,16 @@ def prepress(
     check_only: bool = False,
 ) -> Result:
     result = Result()
+
+    # the source artwork is never written to, not even by mistake
+    try:
+        if not check_only and dst.exists() and src.exists() and dst.resolve() == src.resolve():
+            result.errors.append(
+                "the output path is the same as the source artwork; the source is "
+                "never overwritten")
+            return result
+    except OSError:
+        pass
 
     for check in spec.get("job_checks") or []:
         result.warnings.append(f"the job record disagrees with itself: {check}")
@@ -700,14 +3003,43 @@ def prepress(
         )
         return result
 
-    reader = PdfReader(str(src))
-    if reader.is_encrypted:
-        try:
-            reader.decrypt("")
-        except Exception as exc:
-            result.errors.append(f"source PDF is encrypted and cannot be opened: {exc}")
-            return result
+    # The stamp of the output is the date of the source artwork, so the same
+    # input always gives byte for byte the same output.
+    try:
+        stamp = datetime.fromtimestamp(src.stat().st_mtime, timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+    except OSError:
+        stamp = "1970-01-01T00:00:00Z"
 
+    with src.open("rb") as handle:
+        try:
+            reader = PdfReader(handle)
+        except Exception as exc:
+            result.errors.append(f"source PDF cannot be opened: {exc}")
+            return result
+        if reader.is_encrypted:
+            try:
+                reader.decrypt("")
+            except Exception as exc:
+                result.errors.append(f"source PDF is encrypted and cannot be opened: {exc}")
+                return result
+
+        if spec.get("separations"):
+            try:
+                _build_artwork_report(reader, spec, profile, result)
+            except _PlateError as exc:
+                result.errors.append(str(exc))
+                return result
+
+        _run_legacy_flow(result, reader, spec, profile, dst, stamp, check_only)
+        return result
+
+
+
+def _run_legacy_flow(result: Result, reader: Any, spec: dict[str, Any],
+                     profile: dict[str, Any], dst: Path, stamp: str,
+                     check_only: bool) -> None:
+    """One page in, one page out: the original single-page behaviour."""
     target_w_mm = mm(spec.get("target_width_mm"))
     target_h_mm = mm(spec.get("target_height_mm"))
     bleed_mm = mm(profile.get("bleed_mm")) or 0.0
@@ -719,7 +3051,7 @@ def prepress(
             "the job spec has no target design size (target_width_mm); "
             "the artwork cannot be scaled to the sales order repeat"
         )
-        return result
+        return
 
     bleed_pt = bleed_mm * MM_TO_PT
     safety_pt = safety_mm * MM_TO_PT
@@ -965,14 +3297,15 @@ def prepress(
         # the output carries the profile of the print condition and the
         # PDF/X-4 identification the cylinder maker expects
         title = f"{spec.get('job') or ''} {spec.get('source_filename') or ''}".strip()
-        result.output_intent = _apply_output_intent(writer, profile, title)
+        result.output_intent = _apply_output_intent(writer, profile, title, stamp)
         dst.parent.mkdir(parents=True, exist_ok=True)
         tmp = dst.with_name(dst.name + ".tmp")
         with tmp.open("wb") as handle:
             writer.write(handle)
         tmp.replace(dst)
 
-    return result
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -1053,6 +3386,7 @@ def main(argv: list[str]) -> int:
         },
         "profile": profile,
         "pages": result.pages,
+        "artwork": result.artwork,
         "warnings": result.warnings,
         "source_warnings": list(SOURCE_WARNINGS),
         "errors": result.errors,
