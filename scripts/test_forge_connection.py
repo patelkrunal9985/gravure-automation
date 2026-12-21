@@ -78,6 +78,9 @@ class FakeErp:
         # optional hook: called before every Gravure Job read, so a test can
         # let another worker write the job at the same time
         self.on_job_get = None
+        # optional hook: called after every Gravure Job write, so a test can
+        # let another worker overwrite the job right after Forge's write
+        self.on_job_update = None
 
     # -- queries ---------------------------------------------------------------
 
@@ -167,6 +170,8 @@ class FakeErp:
             if name not in self.jobs:
                 raise ErpError(404, f"Gravure Job {name} not found")
             self._apply_row_update(self.jobs[name], values)
+            if self.on_job_update:
+                self.on_job_update(self, name)
             return copy.deepcopy(self.jobs[name])
         if doctype == "Forge Pass":
             if name not in self.passes:
@@ -439,6 +444,209 @@ class TestForgeHappyPath(ForgeTestBase):
         self.assertEqual(reused["state"], "Converted")
         self.assertEqual(reused["uploaded_by"], "Forge")
         self.assertIn("Forged from graphics.pdf", reused["note"])
+
+    def test_the_staged_file_keeps_the_source_modification_time(self):
+        # The station stamps its output with the mtime of the file it receives.
+        # Losing the source date while staging would break byte-determinism.
+        stamp = 1_700_000_000
+        os.utime(self.src, (stamp, stamp))
+        self.poll()
+        staged = self.inbox_file()
+        self.assertEqual(int(staged.stat().st_mtime), stamp)
+
+    def test_a_manual_row_added_while_the_pass_runs_becomes_the_forge_row(self):
+        # The discovery worker scans the NAS every minute. If it adds a Manual
+        # row for the output just before Forge registers its own, the result
+        # must still say Converted / uploaded by Forge, with the real size,
+        # hash and pass note (not Manual / UNKNOWN / Found on NAS).
+        reads = {"n": 0}
+
+        def discovery(erp, name):
+            reads["n"] += 1
+            if reads["n"] != 2:
+                return
+            rows = list(erp.jobs[name]["files"])
+            rows.append({
+                "name": "row_discovered_late",
+                "filename": "graphics_prepared.pdf",
+                "role": "Kreativ",
+                "state": "Manual",
+                "size": "1",
+                "sha256": "old",
+                "full_path": str(self.kreativ / "graphics_prepared.pdf"),
+                "version": 1,
+                "subfolder": "Kreativ Files",
+                "uploaded_by": "UNKNOWN",
+                "uploaded_on": "2026-12-17 09:00:00",
+                "erp_file": "",
+                "attempts": 0,
+                "error": "",
+                "note": "Found on NAS (not uploaded through ERP).",
+            })
+            erp.jobs[name]["files"] = rows
+
+        self.erp.on_job_get = discovery
+        self.poll()
+        out = b"%PDF-1.4 forged output\n"
+        self.station_output(out)
+        self.poll()
+
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Done")
+        self.assertEqual(row["output_row"], "row_discovered_late")
+        files = self.erp.jobs[self.job_name]["files"]
+        matches = [f for f in files if f.get("name") == "row_discovered_late"]
+        self.assertEqual(len(matches), 1)
+        reused = matches[0]
+        self.assertEqual(reused["state"], "Converted")
+        self.assertEqual(reused["uploaded_by"], "Forge")
+        self.assertEqual(reused["size"], str(len(out)))
+        self.assertEqual(reused["sha256"], sha(out))
+        self.assertIn("Forged from graphics.pdf", reused["note"])
+        self.assertIn(self.PASS_NAME, reused["note"])
+        self.assertNotIn("UNKNOWN", str(reused))
+
+    def test_an_existing_output_row_is_refreshed_not_left_stale(self):
+        # A previous pass (or an interrupted retry) left a row at this path
+        # with an old size, hash and note. The row is reused, but its data
+        # must describe the output this pass just produced.
+        dest = self.kreativ / "graphics_prepared.pdf"
+        self.erp.jobs[self.job_name]["files"].append({
+            "name": "row_old_output",
+            "filename": "graphics_prepared.pdf",
+            "role": "Kreativ",
+            "state": "Converted",
+            "size": "123",
+            "sha256": "old-sha",
+            "full_path": str(dest),
+            "version": 1,
+            "subfolder": "Kreativ Files",
+            "uploaded_by": "Forge",
+            "uploaded_on": "2026-12-17 09:00:00",
+            "erp_file": "",
+            "attempts": 1,
+            "error": "",
+            "note": "Forged from graphics.pdf · Prepare PDF (FP-OLD)",
+        })
+        self.poll()
+        out = b"%PDF-1.4 forged output\n"
+        self.station_output(out)
+        self.poll()
+
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Done")
+        self.assertEqual(row["output_row"], "row_old_output")
+        files = self.erp.jobs[self.job_name]["files"]
+        matches = [f for f in files if f.get("full_path") == str(dest)]
+        self.assertEqual(len(matches), 1)
+        refreshed = matches[0]
+        self.assertEqual(refreshed["state"], "Converted")
+        self.assertEqual(refreshed["uploaded_by"], "Forge")
+        self.assertEqual(refreshed["size"], str(len(out)))
+        self.assertEqual(refreshed["sha256"], sha(out))
+        self.assertIn(self.PASS_NAME, refreshed["note"])
+        self.assertNotEqual(refreshed["uploaded_on"], "2026-12-17 09:00:00")
+
+    def test_a_row_added_between_the_read_and_the_write_survives(self):
+        # The discovery worker adds its row after Forge has read the job but
+        # before Forge writes the Files table. Forge re-reads right before
+        # writing, so the discovered row is kept and registered as the result
+        # row instead of being overwritten by Forge's stale list.
+        reads = {"n": 0}
+
+        def discovery_before_write(erp, name):
+            # read 1 is the submit poll, read 2 the start of _finish and
+            # read 3 the re-read right before the update
+            reads["n"] += 1
+            if reads["n"] != 3:
+                return
+            rows = list(erp.jobs[name]["files"])
+            rows.append({
+                "name": "row_discovered_late",
+                "filename": "graphics_prepared.pdf",
+                "role": "Kreativ",
+                "state": "Manual",
+                "size": "1",
+                "sha256": "old",
+                "full_path": str(self.kreativ / "graphics_prepared.pdf"),
+                "version": 1,
+                "subfolder": "Kreativ Files",
+                "uploaded_by": "UNKNOWN",
+                "uploaded_on": "2026-12-17 09:00:00",
+                "erp_file": "",
+                "attempts": 0,
+                "error": "",
+                "note": "Found on NAS (not uploaded through ERP).",
+            })
+            erp.jobs[name]["files"] = rows
+
+        self.erp.on_job_get = discovery_before_write
+        self.poll()
+        out = b"%PDF-1.4 forged output\n"
+        self.station_output(out)
+        self.poll()
+
+        self.assertGreaterEqual(reads["n"], 3)
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Done")
+        self.assertEqual(row["output_row"], "row_discovered_late")
+        files = self.erp.jobs[self.job_name]["files"]
+        at_path = [f for f in files
+                   if f.get("full_path") == str(self.kreativ / "graphics_prepared.pdf")]
+        self.assertEqual(len(at_path), 1)
+        self.assertEqual(at_path[0]["state"], "Converted")
+        self.assertEqual(at_path[0]["uploaded_by"], "Forge")
+
+    def test_a_write_that_is_overwritten_right_after_is_written_again(self):
+        # Another worker writes the job immediately after Forge's update and
+        # its version does not contain Forge's new row. Forge reads the table
+        # back, sees its row is missing, and writes it again next to the
+        # other worker's row instead of reporting the row id of a lost row.
+        def competing_writer(erp, name):
+            rows = [f for f in erp.jobs[name]["files"]
+                    if f.get("state") != "Converted"]
+            rows.append({
+                "name": "row_competing",
+                "filename": "competing.pdf",
+                "role": "Kreativ",
+                "state": "Manual",
+                "size": "1",
+                "sha256": "x",
+                "full_path": str(self.kreativ / "competing.pdf"),
+                "version": 1,
+                "subfolder": "Kreativ Files",
+                "uploaded_by": "UNKNOWN",
+                "uploaded_on": "2026-12-17 09:00:00",
+                "erp_file": "",
+                "attempts": 0,
+                "error": "",
+                "note": "Found on NAS (not uploaded through ERP).",
+            })
+            erp.jobs[name]["files"] = rows
+
+        self.poll()
+        step = {"done": False}
+
+        def overwrite_once(erp, name):
+            if not step["done"]:
+                step["done"] = True
+                competing_writer(erp, name)
+
+        self.erp.on_job_update = overwrite_once
+        out = b"%PDF-1.4 forged output\n"
+        self.station_output(out)
+        self.poll()
+
+        row = self.erp.passes[self.PASS_NAME]
+        self.assertEqual(row["status"], "Done")
+        files = self.erp.jobs[self.job_name]["files"]
+        names = [f.get("name") for f in files]
+        self.assertIn("row_competing", names)
+        self.assertIn(row["output_row"], names)
+        output = next(f for f in files if f.get("name") == row["output_row"])
+        self.assertEqual(output["state"], "Converted")
+        self.assertEqual(output["sha256"], sha(out))
+        self.assertEqual(output["uploaded_by"], "Forge")
 
     def test_a_row_that_appears_while_the_pass_runs_is_not_lost(self):
         # The NAS discovery worker writes the job at the same time as Forge.

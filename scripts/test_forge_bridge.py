@@ -17,6 +17,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "station"))
@@ -281,6 +282,108 @@ class TestFileRules(BridgeTestBase):
             forge_bridge.shutil.disk_usage = original
         self.assertIn("not enough free space", str(caught.exception))
         self.assertFalse((self.tmp / "copy.bin").exists())
+
+
+class TestDelivery(BridgeTestBase):
+    def _local_pass_files(self, bridge):
+        in_dir = bridge.local_inbox / "process"
+        out_dir = bridge.local_outbox / "process"
+        in_dir.mkdir(parents=True, exist_ok=True)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (in_dir / STAGED_NAME).write_bytes(b"%PDF-1.4 fake artwork")
+        (in_dir / f"{PASS_ID}.job.json").write_text("{}", encoding="utf-8")
+        (in_dir / f"{PASS_ID}__ticket.xml").write_text("<forge-ticket/>", encoding="utf-8")
+        (out_dir / f"{PASS_ID}.done").write_text("ok", encoding="utf-8")
+        (out_dir / f"{PASS_ID}__KG2627070276_processed.pdf").write_bytes(b"%PDF-1.4 output")
+        return in_dir, out_dir
+
+    def test_a_marker_that_arrives_while_waiting_for_retry_is_delivered_without_relaunch(self):
+        bridge = self.make_bridge()
+        in_dir, out_dir = self._local_pass_files(bridge)
+        bridge.state[PASS_ID] = {
+            "pass_id": PASS_ID,
+            "action": "process",
+            "source": STAGED_NAME,
+            "state": "staged",
+            "attempts": 1,
+            "next_attempt": "2099-01-01T00:00:00Z",
+            "updated": forge_bridge.now(),
+        }
+        bridge._save_state()
+
+        result = bridge.poll()
+
+        record = bridge.state[PASS_ID]
+        self.assertEqual(record["state"], "delivered")
+        self.assertEqual(record["attempts"], 1)
+        self.assertTrue(record.get("cleanup_done"))
+        self.assertEqual(result["running"], [])
+        delivered = self.nas_outbox / "process"
+        self.assertTrue((delivered / f"{PASS_ID}.done").is_file())
+        self.assertTrue((delivered / f"{PASS_ID}__KG2627070276_processed.pdf").is_file())
+        self.assertEqual(list(in_dir.iterdir()), [])
+        self.assertEqual(list(out_dir.iterdir()), [])
+
+    def test_cleanup_is_retried_when_a_local_file_was_locked(self):
+        bridge = self.make_bridge()
+        in_dir, out_dir = self._local_pass_files(bridge)
+        bridge.state[PASS_ID] = {
+            "pass_id": PASS_ID,
+            "action": "process",
+            "source": STAGED_NAME,
+            "state": "delivered",
+            "updated": forge_bridge.now(),
+        }
+        def locked(self, *args, **kwargs):
+            raise PermissionError(13, "locked by another process", str(self))
+
+        with mock.patch.object(Path, "unlink", locked):
+            bridge.retry_cleanup()
+            self.assertFalse(bridge.state[PASS_ID].get("cleanup_done"))
+            self.assertTrue((in_dir / STAGED_NAME).exists())
+
+        bridge.retry_cleanup()
+        self.assertTrue(bridge.state[PASS_ID].get("cleanup_done"))
+        self.assertEqual(list(in_dir.iterdir()), [])
+        self.assertEqual(list(out_dir.iterdir()), [])
+
+    def test_a_running_pass_is_queued_again_after_a_bridge_restart(self):
+        bridge = self.make_bridge()
+        bridge.state[PASS_ID] = {
+            "pass_id": PASS_ID,
+            "action": "process",
+            "source": STAGED_NAME,
+            "state": "running",
+            "attempts": 1,
+            "updated": forge_bridge.now(),
+        }
+        bridge._save_state()
+
+        again = self.make_bridge()
+
+        record = again.state[PASS_ID]
+        self.assertEqual(record["state"], "staged")
+        self.assertEqual(record["attempts"], 1)
+        self.assertIn("next_attempt", record)
+        self.assertNotIn(PASS_ID, again.running)
+
+    def test_a_marker_left_by_an_earlier_task_is_not_processed_twice(self):
+        # After a cold-start retry was queued, the first task finished and
+        # wrote its marker. The next poll delivers it before the retry time.
+        bridge = self.make_bridge()
+        in_dir, out_dir = self._local_pass_files(bridge)
+        bridge.state[PASS_ID] = {
+            "pass_id": PASS_ID,
+            "action": "process",
+            "source": STAGED_NAME,
+            "state": "staged",
+            "attempts": 1,
+            "next_attempt": "2099-01-01T00:00:00Z",
+            "updated": forge_bridge.now(),
+        }
+        bridge._save_state()
+        bridge.deliver_ready()
+        self.assertEqual(bridge.state[PASS_ID]["state"], "delivered")
 
 
 if __name__ == "__main__":

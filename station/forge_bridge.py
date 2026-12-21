@@ -139,6 +139,23 @@ class Bridge:
             folder.mkdir(parents=True, exist_ok=True)
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        # A bridge that was stopped while a launcher was still running has no
+        # child process after the restart. Put those passes back in the queue;
+        # a result marker that is already in the outbox is delivered first
+        # (see deliver_ready), otherwise the pass is retried after the normal
+        # retry delay.
+        recovered = False
+        for record in self.state.values():
+            if isinstance(record, dict) and record.get("state") == "running":
+                record["state"] = "staged"
+                record["reason"] = "the bridge restarted while the station task was running"
+                record["next_attempt"] = datetime.fromtimestamp(
+                    time.time() + self.retry_seconds, tz=timezone.utc
+                ).strftime("%Y-%m-%dT%H:%M:%SZ")
+                record["updated"] = now()
+                recovered = True
+        if recovered:
+            self._save_state()
 
     def _load_state(self) -> None:
         if self.state_path.is_file():
@@ -384,6 +401,11 @@ class Bridge:
                 except ValueError:
                     pass
             action = record["action"]
+            if self.collect_output(action, pass_id) is not None:
+                # The station finished while the pass was waiting for its
+                # retry; deliver the result instead of launching it again.
+                self.deliver(pass_id, record)
+                continue
             local_file = self.local_inbox / action / record["source"]
             if not local_file.is_file():
                 self.log("launch-skipped", pass_id=pass_id, reason="the local copy is gone")
@@ -500,7 +522,10 @@ class Bridge:
         self.log("deliver", pass_id=pass_id, action=action, files=delivered, marker=marker.name)
         self._save_state()
         self.archive_report(pass_id, out_dir)
-        self.cleanup(pass_id, record)
+        if self.cleanup(pass_id, record):
+            record["cleanup_done"] = True
+            record["updated"] = now()
+            self._save_state()
 
     def archive_report(self, pass_id: str, out_dir: Path) -> None:
         """Keeps the prepress report of the pass on the station.
@@ -526,39 +551,93 @@ class Bridge:
         except OSError as error:
             self.log("report-archive-failed", pass_id=pass_id, reason=str(error))
 
-    def cleanup(self, pass_id: str, record: dict) -> None:
+    def cleanup(self, pass_id: str, record: dict) -> bool:
+        """Removes this pass's local copies; returns False if anything is locked.
+
+        Everything is tried per file, so one locked file does not stop the
+        others. The caller retries on the next polls until nothing is left.
+        """
         if self.keep_local_files:
-            return
+            return True
         action = record.get("action", "")
         in_dir = self.local_inbox / action
         out_dir = self.local_outbox / action
+        ok = True
         # everything the bridge copied for this pass: the artwork, the job spec
         # and the parameter ticket
         try:
-            if in_dir.is_dir():
-                for item in in_dir.iterdir():
-                    if not item.is_file():
-                        continue
-                    if item.name == f"{pass_id}.job.json" or item.name.startswith(f"{pass_id}__"):
-                        item.unlink()
-        except OSError:
-            pass
+            in_items = list(in_dir.iterdir()) if in_dir.is_dir() else []
+        except OSError as error:
+            in_items = []
+            ok = False
+            self.log("cleanup-failed", pass_id=pass_id, reason=str(error))
+        for item in in_items:
+            try:
+                if not item.is_file():
+                    continue
+                if item.name == f"{pass_id}.job.json" or item.name.startswith(f"{pass_id}__"):
+                    item.unlink()
+            except OSError as error:
+                ok = False
+                self.log("cleanup-failed", pass_id=pass_id, file=item.name, reason=str(error))
         try:
-            if out_dir.is_dir():
-                for item in out_dir.iterdir():
-                    if item.is_file() and (
-                        item.name.startswith(f"{pass_id}__")
-                        or (ARTIFACT_RE.match(item.name) and ARTIFACT_RE.match(item.name).group("pass") == pass_id)
-                    ):
-                        item.unlink()
-        except OSError:
-            pass
+            out_items = list(out_dir.iterdir()) if out_dir.is_dir() else []
+        except OSError as error:
+            out_items = []
+            ok = False
+            self.log("cleanup-failed", pass_id=pass_id, reason=str(error))
+        for item in out_items:
+            try:
+                if not item.is_file():
+                    continue
+                match = ARTIFACT_RE.match(item.name)
+                if item.name.startswith(f"{pass_id}__") or (
+                    match and match.group("pass") == pass_id
+                ):
+                    item.unlink()
+            except OSError as error:
+                ok = False
+                self.log("cleanup-failed", pass_id=pass_id, file=item.name, reason=str(error))
+        return ok
+
+    def deliver_ready(self) -> None:
+        """Delivers passes whose result marker arrived while waiting to retry.
+
+        A launcher can return before the workflow task has finished (for
+        example on a cold start). The pass then waits for its retry, but the
+        task may write its result marker in the meantime. Checking the marker
+        on every poll avoids launching a second task for the same pass.
+        """
+        for pass_id, record in list(self.state.items()):
+            if pass_id in self.running or not isinstance(record, dict):
+                continue
+            if record.get("state") != "staged":
+                continue
+            action = record.get("action") or ""
+            if self.collect_output(action, pass_id) is not None:
+                self.deliver(pass_id, record)
+
+    def retry_cleanup(self) -> None:
+        """Finishes local staging cleanup for delivered passes."""
+        done = False
+        for pass_id, record in list(self.state.items()):
+            if not isinstance(record, dict):
+                continue
+            if record.get("state") != "delivered" or record.get("cleanup_done"):
+                continue
+            if self.cleanup(pass_id, record):
+                record["cleanup_done"] = True
+                record["updated"] = now()
+                done = True
+        if done:
+            self._save_state()
 
     # ------------------------------------------------------------------- poll
 
     def poll(self) -> dict:
         with self.lock:
             self.intake()
+            self.deliver_ready()
             self.launch()
             for pass_id, process in list(self.running.items()):
                 code = process.poll()
@@ -581,6 +660,7 @@ class Bridge:
                     record["launcher_output"] = output.strip()[-2000:]
                 self.running.pop(pass_id, None)
                 self.deliver(pass_id, record)
+            self.retry_cleanup()
             return {
                 "staged": len(self.staged_files()),
                 "running": list(self.running),
