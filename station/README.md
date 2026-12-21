@@ -67,6 +67,7 @@ The engine itself never sees a NAS path and never gets ERP credentials.
 | `Forge-Prepress.py` | `<custom data>\dat\Gravure\` | The prepress core: scales the artwork to the repeat the order asks for, sets trim / bleed / media boxes, writes the JSON report. |
 | `profiles.json` | `<custom data>\dat\Gravure\` | Bleed, trap profile, separation order, effective resolution floor, per customer / substrate overrides. |
 | `forge_bridge.py` | `<custom data>\dat\Gravure\Forge\` | The NAS ↔ engine bridge. Polls the NAS inbox, copies files in, starts the workflow, copies the result back. |
+| `forge_nas_startup.ps1` | next to the bridge | Logon wrapper started by the scheduled task. Waits for the NAS, opens the SMB session with the stored Windows credential, maps X:/Y:/Z:, verifies the inbox/outbox, then starts the bridge. Log: `forge-startup.log`. |
 | `forge-bridge.json` | next to the bridge | Bridge settings: NAS roots, local root, engine host, ticket, java, job folder, retries, the ERPNext fallback. |
 | `forge_erp.py` | next to the bridge | Read-only ERPNext client, used only by the fallback below. |
 | `forge_job_spec.py` | next to the bridge (copy of `worker\forge_job_spec.py`) | The job spec builder, shared with the worker so both sides produce the same spec. |
@@ -86,7 +87,24 @@ powershell -ExecutionPolicy Bypass -File station\install_forge_bridge_task.ps1
 | Runs as | `WIN-G7U86699CL0\Administrator`, interactive token, highest privileges |
 | Starts | when that account logs on |
 | Restart | 3 times, one minute apart |
-| Command | `"C:\Program Files\Python312\python.exe" "C:\Esko\bg_data_custom_v010\dat\Gravure\Forge\forge_bridge.py"` |
+| Command | `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "C:\Esko\bg_data_custom_v010\dat\Gravure\Forge\forge_nas_startup.ps1"` |
+
+The command runs the startup wrapper, which in turn starts `forge_bridge.py`
+only after the NAS is reachable and authenticated. This matters after a
+reboot: the task starts at logon, often before the QNAP SMB service is ready,
+and a bridge started too early fails with `WinError 1326` forever.
+
+The wrapper needs a Windows credential stored for the NAS host in the
+`Administrator` account (Credential Manager → Windows Credentials →
+`192.168.31.15`, user `KGAUTOMATION`). No password is stored in this
+repository or in the script. The wrapper opens the SMB session with that
+stored credential (`net use \\192.168.31.15\forge_staging`), maps `X:`
+(`KGAUTOMATION`, jobs), `Y:` (`forge_staging`) and `Z:` (`container`, worker
+credentials), checks the Forge inbox/outbox and logs each step to
+`forge-startup.log` in the bridge folder. The bridge itself uses UNC paths;
+the drive letters are for people. If the NAS is not ready the wrapper retries
+until `-WaitSeconds` (default 600) and does not start the bridge; if the
+stored credential is rejected it exits with code 4 and a clear log line.
 
 The interactive token is deliberate: the NAS access needs the interactive
 session of `Administrator`. The task therefore stops when that account logs

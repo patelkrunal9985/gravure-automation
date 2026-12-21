@@ -208,7 +208,12 @@ on the engine box and:
 
 The bridge runs as the scheduled task `ForgeStationBridge` (interactive token
 of `Administrator`, starts at log on, restarts on failure) and reports its
-status on `http://127.0.0.1:8789/status` (loopback only).
+status on `http://127.0.0.1:8789/status` (loopback only). The task starts
+`forge_nas_startup.ps1`, which waits for the NAS SMB port, opens the SMB
+session with the stored Windows credential for `192.168.31.15`, maps X:/Y:/Z:
+for the Administrator session, verifies the Forge inbox/outbox and only then
+starts `forge_bridge.py` (startup log: `forge-startup.log` in the bridge
+folder).
 
 While the worker container runs an older build that does not write the job
 spec, the bridge can read the job from ERPNext itself (read only, GET

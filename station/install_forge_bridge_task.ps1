@@ -12,6 +12,12 @@
   fails. It stops when the account logs off, which is intended: the NAS
   access needs the interactive session.
 
+  The task starts forge_nas_startup.ps1, not Python directly. That wrapper
+  waits for the NAS SMB service, establishes the SMB session with the stored
+  Windows credential, maps X: (jobs), Y: (Forge staging) and Z: (worker
+  credentials), verifies the Forge inbox/outbox and only then starts the
+  bridge. Starting the bridge first caused WinError 1326 after every reboot.
+
   Run it from the repository:
     powershell -ExecutionPolicy Bypass -File station\install_forge_bridge_task.ps1
 #>
@@ -30,14 +36,25 @@ if (-not $UserId) {
 }
 
 $bridgeScript = Join-Path $BridgeRoot 'forge_bridge.py'
+$startupScript = Join-Path $BridgeRoot 'forge_nas_startup.ps1'
 if (-not (Test-Path -LiteralPath $bridgeScript -PathType Leaf)) {
   throw "the bridge is not installed: $bridgeScript"
+}
+if (-not (Test-Path -LiteralPath $startupScript -PathType Leaf)) {
+  throw "the NAS startup wrapper is not installed: $startupScript (run install_forge_station.ps1 first)"
 }
 if (-not (Test-Path -LiteralPath $Python -PathType Leaf)) {
   throw "python is missing: $Python"
 }
 
-$action = New-ScheduledTaskAction -Execute $Python -Argument "`"$bridgeScript`"" -WorkingDirectory $BridgeRoot
+$powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+if (-not (Test-Path -LiteralPath $powershell -PathType Leaf)) {
+  throw "Windows PowerShell is missing: $powershell"
+}
+
+$action = New-ScheduledTaskAction -Execute $powershell `
+  -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$startupScript`"" `
+  -WorkingDirectory $BridgeRoot
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $UserId
 $principal = New-ScheduledTaskPrincipal -UserId $UserId -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet `
@@ -49,12 +66,15 @@ $settings = New-ScheduledTaskSettingsSet `
   -ExecutionTimeLimit ([TimeSpan]::Zero) `
   -MultipleInstances IgnoreNew
 
+# Stop the old task first so the new one starts cleanly under the wrapper.
+Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+
 Register-ScheduledTask -TaskName $TaskName `
   -Action $action `
   -Trigger $trigger `
   -Principal $principal `
   -Settings $settings `
-  -Description 'Forge station bridge: NAS staging to Automation Engine and back.' `
+  -Description 'Forge station bridge: wait for the NAS, authenticate, then run the NAS staging to Automation Engine bridge.' `
   -Force | Out-Null
 
 Write-Host "installed the scheduled task '$TaskName' for $UserId"
@@ -66,9 +86,10 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyC
     Write-Host "stopping the manually started bridge (pid $($_.ProcessId))"
     Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
   }
+Start-Sleep -Seconds 2
 
 Start-ScheduledTask -TaskName $TaskName
-Start-Sleep -Seconds 5
+Start-Sleep -Seconds 8
 
 $info = Get-ScheduledTask -TaskName $TaskName
 $state = Get-ScheduledTaskInfo -TaskName $TaskName
@@ -78,7 +99,7 @@ Write-Host "last result: $($state.LastTaskResult)"
 
 try {
   $status = Invoke-RestMethod -Uri 'http://127.0.0.1:8789/status' -TimeoutSec 10
-  Write-Host "bridge http: up ($($status.passes) pass(es) on record)"
+  Write-Host 'bridge http: up'
 } catch {
   Write-Warning "the bridge status page does not answer: $($_.Exception.Message)"
 }
