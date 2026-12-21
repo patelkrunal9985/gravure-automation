@@ -201,9 +201,9 @@ Without it, `scripts/check_worker_parity.py` and `scripts/test_folder_rule.py`
 cannot import `agent/main.py`. Everything else, including the worker and the
 current test suites, runs on stdlib.
 
-Windows clients that need the **Open folder** button (`gravure:` links) import
-`worker/gravure-open-folder.reg` once. Linux/macOS skip it — the protocol
-handler is Windows-only.
+Windows clients that need the **Open folder** button (`gravure:` links) run
+`worker/gravure-open-folder-installer.bat` once (current user, no admin rights,
+no Python). Linux/macOS skip it - the protocol handler is Windows-only.
 
 ---
 
@@ -234,7 +234,7 @@ handler is Windows-only.
 | `ModuleNotFoundError: fastapi` | only affects two legacy checks | step 6, or accept the SKIP |
 | `UniqueFieldnameError` from an apply script | duplicate field in a payload | a bug in that script, not in the clone — report it |
 | Worker `--check` says `writable: False` | the leaf folder is not named `KGAUTOMATION` or the mount is read-only | fix the mount; never relax `ALLOWED_ROOT_NAME` |
-| `gravure:` link does nothing | protocol handler not imported | import `worker/gravure-open-folder.reg` (Windows) |
+| `gravure:` link does nothing | folder opener not installed | run `worker/gravure-open-folder-installer.bat` on that Windows laptop (current user, no admin) |
 
 ---
 

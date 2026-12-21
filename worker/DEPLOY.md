@@ -325,13 +325,17 @@ is set (Option B sets it; check the same box in Option A).
 
 ### 7.2 One-time setup per laptop
 
-1. Copy `worker/gravure-open-folder.reg` to the laptop.
-2. Double-click → **Yes** → **OK**. (Imports the `gravure:` protocol handler.)
+1. Copy `worker/gravure-open-folder-installer.bat` to the laptop.
+2. Double-click it. It installs for the current user; no administrator password and no Python are needed.
 3. Done. The **Open folder** button in ERPNext now opens Explorer at the folder.
 
-> The handler calls `python -c "..."` so Python 3 must be on PATH.
-> The NAS share must be reachable as `\\KREATIV\KGAUTOMATION`.
-> If your NAS uses a different name, edit the `.reg` file before importing.
+> The installer writes the opener to `%LOCALAPPDATA%\Gravure\gravure-open-folder.ps1`,
+> the NAS roots to `%LOCALAPPDATA%\Gravure\open-folder.json`, and registers
+> `HKCU\Software\Classes\gravure` (replacing any older handler).
+> Default roots, tried in order: `\\192.168.31.15\KGAUTOMATION`, then `\\KREATIV\KGAUTOMATION`.
+> Different NAS host: run `gravure-open-folder-installer.bat -Roots \\HOST\KGAUTOMATION`
+> from a command prompt, or edit `open-folder.json`.
+> Uninstall: run `gravure-open-folder-installer.bat -Uninstall`.
 
 ### 7.3 Required ERPNext settings
 

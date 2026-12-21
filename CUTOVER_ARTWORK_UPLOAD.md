@@ -12,7 +12,7 @@ Deploy the complete artwork upload pipeline (browser → ERPNext → NAS worker 
 - [x] Worker v1.2 code: `worker/gravure_worker.py`, `folder_rule.py`
 - [x] Client Script "Gravure Job Artwork Upload" (renders on Files tab)
 - [x] `files` grid set `read_only = 1`
-- [x] Registry file: `worker/gravure-open-folder.reg`
+- [x] Folder opener installer: `worker/gravure-open-folder-installer.bat` (one double-click per laptop, no admin rights)
 
 ---
 
@@ -56,22 +56,26 @@ worker 1.2 started · root=/share/KGAUTOMATION (Gravure Settings) · poll=15s ·
 
 > The Linux path `/share/KGAUTOMATION` (NAS root) is already set and used by the worker. The Windows UNC path is only for the "Open folder" link.
 
-### 5. Distribute the registry handler to every laptop
-**File to deploy:** `worker/gravure-open-folder.reg` (in this repo)
+### 5. Install the folder opener on every laptop
+**File to deploy:** `worker/gravure-open-folder-installer.bat` (in this repo, self-contained)
 
 **Per laptop (one-time):**
-1. Copy `gravure-open-folder.reg` to the laptop (USB, email, Teams, shared drive).
-2. Double-click it → **Yes** → **OK**.
-3. Done. The `gravure:` protocol is now registered for the current user.
+1. Copy `gravure-open-folder-installer.bat` to the laptop (USB, email, Teams, shared drive).
+2. Double-click it. It installs for the current user — no administrator password, no Python, no other file to copy.
+3. Done. The `gravure:` protocol is registered and the **Open folder** button opens Explorer.
 
-> Requirements on the laptop:
-> - Python 3 on PATH (`python --version` works in cmd)
-> - NAS reachable as `\\KREATIV\KGAUTOMATION` (test: paste into Explorer address bar)
-> - If your NAS uses a different name, edit the `.reg` file before importing:
->   Find `\\\\KREATIV\\KGAUTOMATION` and replace with your UNC root (keep double backslashes).
+> What it does:
+> - writes the opener script to `%LOCALAPPDATA%\Gravure\gravure-open-folder.ps1`
+> - writes the NAS roots to `%LOCALAPPDATA%\Gravure\open-folder.json`
+> - registers `HKCU\Software\Classes\gravure` (replaces any older `gravure:` handler)
+>
+> NAS roots are tried in order; the defaults are `\\192.168.31.15\KGAUTOMATION`, then `\\KREATIV\KGAUTOMATION`.
+> If the exact job folder is missing the opener falls back to the nearest existing parent folder.
+> Different NAS host: run `gravure-open-folder-installer.bat -Roots \\HOST\KGAUTOMATION` from a command prompt, or edit `open-folder.json`.
+> Remove it later: run `gravure-open-folder-installer.bat -Uninstall`.
 
 ### 6. End-to-end smoke test
-**On a laptop that has the registry imported:**
+**On a laptop that has the folder opener installed:**
 
 1. Open ERPNext → `KG2627070268` → **Files** tab.
 2. Drop a small test file (e.g. `smoke-test.pdf`) as **Customer**.
@@ -126,7 +130,7 @@ The worker accesses `Gravure File` directly via API (not through `Gravure Job`),
 |---|---|
 | Worker fails to start | Check Container Station logs → fix `worker.env` or NAS root → restart |
 | Upload panel doesn't appear | Confirm `file_upload_enabled = 1` in Gravure Settings; hard-refresh browser (Ctrl+F5) |
-| "Open folder" does nothing | Re-import `.reg` on that laptop; confirm Python on PATH; test `\\KREATIV\KGAUTOMATION` in Explorer |
+| "Open folder" does nothing | Run `gravure-open-folder-installer.bat` again on that laptop; allow `gravure:` links when the browser asks once; confirm a NAS root opens in Explorer |
 | Hash mismatch / file not on NAS | Worker logs the error, marks row `Failed`, keeps ERP copy — investigate NAS permissions / disk space |
 | Need to disable uploads globally | Untick **File upload enabled** in Gravure Settings — panel disappears instantly, no code change |
 
@@ -139,7 +143,9 @@ worker/
   gravure_worker.py          ← deploy to NAS /app
   folder_rule.py             ← deploy to NAS /app
   gravure_upload_panel.js    ← already live as Client Script
-  gravure-open-folder.reg    ← distribute to every laptop
+  gravure-open-folder-installer.bat  ← distribute to every laptop (generated; rebuild with scripts/build_open_folder_installer.py)
+  gravure-open-folder.ps1            ← opener source (embedded in the .bat)
+  gravure-open-folder-install.ps1    ← installer source (embedded in the .bat)
   DEPLOY.md                  ← full docs including Step 7
 ```
 
@@ -153,7 +159,7 @@ worker/
 | 2. Container restarted, v1.2 logged | ☐ |  |  |
 | 3. Pending file picked up, stage row written | ☐ |  |  |
 | 4. Gravure Settings: nas_smb_root + file_upload_enabled | ☐ |  |  |
-| 5. Registry file imported on test laptop | ☐ |  |  |
+| 5. Folder opener installed on test laptop | ☐ |  |  |
 | 6. Smoke test: upload → Received → Open folder works | ☐ |  |  |
 | 7. Staff roles assigned (Gravure Intake, Gravure CS) | ☐ |  |  |
 | 8. DocPerm for Gravure File applied | ☐ |  |  |

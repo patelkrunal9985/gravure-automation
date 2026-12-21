@@ -16,7 +16,7 @@
  *      subfolder, verifies SHA-256, and marks the row Received.
  *
  * 'Open folder' links use the custom `gravure:` protocol handled by the
- * Windows registry file (gravure-open-folder.reg).
+ * Windows folder opener installer (gravure-open-folder-installer.bat).
  */
 
 // Replaced at deploy time by scripts/create_upload_client_script.py from the
