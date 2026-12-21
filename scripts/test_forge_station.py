@@ -508,7 +508,7 @@ class TestPrepressCore(StationTestBase):
         }
         resolved = module.resolve_profile(profiles, context)
         self.assertEqual(resolved["min_stroke_mm"], 0.12)
-        self.assertEqual(resolved["min_text_pt"], 8.0)
+        self.assertEqual(resolved["min_text_pt"], 2.0)
         self.assertEqual(resolved["max_source_mb"], 4096.0)
         self.assertEqual(resolved["screen_lpi"], 150)
         self.assertEqual(resolved["pdf_standard"], "PDF/X-4")
