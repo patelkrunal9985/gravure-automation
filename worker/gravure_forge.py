@@ -70,7 +70,7 @@ from gravure_worker import (  # noqa: E402
 )
 import forge_ticket  # noqa: E402
 
-FORGE_VERSION = "1.1"
+FORGE_VERSION = "1.2"
 PASS_NAME_RE = re.compile(r"^[A-Za-z0-9-]{1,40}$")
 ACTION_CODE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
 
