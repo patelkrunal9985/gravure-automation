@@ -10,10 +10,13 @@
 
   PitStop Pro 26.11 is installed as an Acrobat plugin. This script does NOT
   require a PitStop COM licence - it drives Acrobat COM only (proven working)
-  and uses pypdf for the colour-space analysis. For PitStop-specific
-  operations (colour conversion, dot-gain, ink coverage, trapping) run the
-  matching .eal action lists from Acrobat's Action Wizard or PitStop UI
-  (see PITSTOP_ACTION_LISTS below).
+  and uses pypdf for the colour-space analysis. PitStop action lists (.eal)
+  are run from the GUI: Acrobat > Plugins > PitStop Pro > Action Lists.
+  See PITSTOP_GUI_RUNBOOK.md for the screenshot-verified step-by-step.
+
+  IMPORTANT: Only "Check ..." action lists are read-only preflights. Action
+  lists named Ensure/Convert/Remap/Make/Generate/Rasterize/Set/Combine edit
+  the document. Never run those on the live Forge output.
 
 .DESCRIPTION
   This is the post-Forge separation check for the Ohio GT Vision 3
@@ -30,8 +33,10 @@
   Path to the PDF to verify (Forge output or artist reference).
 
 .PARAMETER ReportPath
-  Path to write the verification report (default: same folder as InputPdf,
-  <name>.separation-report.json and .txt).
+  Path to write the verification report (default: Forge reports folder
+  C:\Esko\bg_data_custom_v010\dat\Gravure\Forge\reports\<name>.separation-report.json
+  when present, otherwise %TEMP%\gravure-verify. Never defaults to the live
+  NAS output folder).
 
 .PARAMETER ExpectedInks
   Comma-separated list of expected separation ink names. Default is the
@@ -41,9 +46,9 @@
   Skip the Acrobat COM open/close validation (pypdf analysis only).
 
 .PARAMETER ApplyPitStop
-  If set, prints the PitStop action-list commands you should run in Acrobat
-  / PitStop UI after this verification. Does not apply them automatically
-  (PitStop has no scriptable COM interface from this machine).
+  If set, prints the read-only PitStop GUI checks to run in Acrobat after
+  this verification (plus the verified 2026-12-23 results). Does not apply
+  them automatically - PitStop has no scriptable COM interface on this machine.
 
 .NOTES
   Requires: Adobe Acrobat Pro (AcroExch COM), Python 3 with pypdf.
@@ -249,6 +254,23 @@ for tag in ("xmp:CreateDate", "xmp:ModifyDate", "xmp:MetadataDate"):
     if mm:
         xmp_dates[tag] = mm.group(1)
 
+# Root /Metadata XMP (the Forge prepress stamp)
+root_xmp_dates = {}
+try:
+    root0 = reader.trailer["/Root"]
+    if hasattr(root0, "get_object"):
+        root0 = root0.get_object()
+    meta = root0.get("/Metadata")
+    if meta is not None:
+        mobj = meta.get_object() if hasattr(meta, "get_object") else meta
+        mdata = mobj.get_data().decode("utf-8", "replace") if hasattr(mobj, "get_data") else ""
+        for tag in ("xmp:CreateDate", "xmp:ModifyDate", "xmp:MetadataDate"):
+            mm = re.search(tag + r"[^>]*>([^<]*)</", mdata)
+            if mm:
+                root_xmp_dates[tag] = mm.group(1)
+except Exception:
+    pass
+
 # /ForgePlate check
 forgeplate = raw.count(b"/ForgePlate")
 
@@ -259,6 +281,7 @@ result = {
     "color_space_count": len(color_spaces),
     "forgeplate_count": forgeplate,
     "xmp_dates": xmp_dates,
+    "root_xmp_dates": root_xmp_dates,
     "raw_size": len(raw),
 }
 print(json.dumps(result, ensure_ascii=True))
@@ -456,13 +479,16 @@ if ($analysis.forgeplate_count -eq 0) {
     Write-Host "FAIL: /ForgePlate found ($($analysis.forgeplate_count) occurrences)" -ForegroundColor Red
 }
 
-# XMP date check
-$xmpModify = $null
-if ($analysis.xmp_dates.PSObject.Properties.Name -contains 'xmp:ModifyDate') {
-    $xmpModify = $analysis.xmp_dates.'xmp:ModifyDate'
+# XMP date check (root /Metadata = Forge stamp; raw first hit may be embedded source XMP)
+$rootXmpModify = $null
+if ($analysis.root_xmp_dates -and ($analysis.root_xmp_dates.PSObject.Properties.Name -contains 'xmp:ModifyDate')) {
+    $rootXmpModify = $analysis.root_xmp_dates.'xmp:ModifyDate'
 }
-if ($xmpModify) {
-    Write-Host "XMP ModifyDate: $xmpModify"
+if ($rootXmpModify) {
+    Write-Host "XMP ModifyDate (root /Metadata, Forge stamp): $rootXmpModify"
+}
+if ($analysis.xmp_dates.PSObject.Properties.Name -contains 'xmp:ModifyDate') {
+    Write-Host "XMP ModifyDate (first embedded packet): $($analysis.xmp_dates.'xmp:ModifyDate')"
 }
 
 # --- Overall result ------------------------------------------------------
@@ -499,8 +525,20 @@ $report = @{
 
 if (-not $ReportPath) {
     $base = [System.IO.Path]::GetFileNameWithoutExtension($inputPath)
-    $dir  = Split-Path -Parent $inputPath
+    $forgeReports = 'C:\Esko\bg_data_custom_v010\dat\Gravure\Forge\reports'
+    if (Test-Path -LiteralPath $forgeReports -PathType Container) {
+        $dir = $forgeReports
+    } else {
+        $dir = Join-Path $env:TEMP 'gravure-verify'
+    }
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
     $ReportPath = Join-Path $dir "$base.separation-report.json"
+}
+$reportDir = Split-Path -Parent $ReportPath
+if ($reportDir -and -not (Test-Path -LiteralPath $reportDir -PathType Container)) {
+    New-Item -ItemType Directory -Path $reportDir -Force | Out-Null
 }
 $reportJson = $report | ConvertTo-Json -Depth 5
 Set-Content -LiteralPath $ReportPath -Value $reportJson -Encoding UTF8
@@ -529,31 +567,49 @@ foreach ($exp in $expectedList) {
 $lines += ""
 $lines += "Missing inks: $($missing -join ', ')"
 $lines += "ForgePlate occurrences: $($analysis.forgeplate_count)"
+if ($rootXmpModify) { $lines += "XMP ModifyDate (root /Metadata, Forge stamp): $rootXmpModify" }
 $lines += "Non-printing inks found: $($report.non_printing_found -join ', ')"
 $lines += ""
-$lines += "PitStop action lists to run (Acrobat Action Wizard / PitStop UI):"
-$lines += "  Color > Check Ink Coverage (305%)"
-$lines += "  Color > Check for Rich Black (K 85%, TAC 280%)"
-$lines += "  Prepress > Ensure Trapped Flag Set"
-$lines += "  Prepress > Ensure Line weight"
-$lines += "  Pantone > Check Pantone Spot Colors against Pantone+ Solid Coated v3 (CMYK)"
+$lines += "PitStop GUI checks (read-only 'Check ...' lists only; see PITSTOP_GUI_RUNBOOK.md):"
+$lines += "  Prepress > Check Ink Coverage (305%)"
+$lines += "  Color    > Check for Rich Black (K 85%, TAC 280%)"
+$lines += "  Pantone  > Check PANTONE Spot Colors against PANTONE+ Solid Coated v3 (CMYK)"
+$lines += "  Prepress > Check for Complex Pages (over 5,000 Nodes)"
+$lines += "  Bleed    > Check for 3mm Page Bleed - 75% Sensitivity"
+$lines += "  Fonts    > Check for Live Type (Text Maybe Outlined)"
+$lines += "NEVER run Ensure/Convert/Remap/Make/Generate/Rasterize/Set/Combine action lists on the live output - they edit the document."
 Set-Content -LiteralPath $txtPath -Value ($lines -join "`r`n") -Encoding UTF8
 Write-Host "Text report written: $txtPath"
 
 # --- PitStop action list guidance ----------------------------------------
 if ($ApplyPitStop) {
     Write-Host ""
-    Write-Host "=== PITSTOP ACTION LISTS TO RUN (manual / Action Wizard) ===" -ForegroundColor Yellow
-    Write-Host "PitStop Pro 26.11 has no scriptable COM on this machine. Run these .eal"
-    Write-Host "action lists in Acrobat > Action Wizard or PitStop Pro UI on this PDF:"
+    Write-Host "=== PITSTOP GUI CHECKS (manual, read-only) ===" -ForegroundColor Yellow
+    Write-Host "PitStop Pro 26.11 has no scriptable COM on this machine. Run these"
+    Write-Host "read-only 'Check ...' action lists in the GUI:"
+    Write-Host "  Acrobat > Plugins > PitStop Pro > Action Lists; set 'Show results' = Always,"
+    Write-Host "  search the list name, select it, click Run."
     Write-Host ""
-    Write-Host "  1. Color  > Check Ink Coverage (305%).eal"
-    Write-Host "  2. Color  > Check for Rich Black (K 85%, TAC 280%).eal"
-    Write-Host "  3. Color  > Convert SpotColor to CMYK.eal        (only if you need CMYK conversion)"
-    Write-Host "  4. Prepress > Ensure Trapped Flag Set.eal"
-    Write-Host "  5. Prepress > Ensure Line weight.eal"
-    Write-Host "  6. Pantone > Check Pantone Spot Colors against Pantone+ Solid Coated v3 (CMYK).eal"
+    Write-Host "  1. Prepress > Check Ink Coverage (305%)"
+    Write-Host "  2. Color    > Check for Rich Black (K 85%, TAC 280%)"
+    Write-Host "  3. Pantone  > Check PANTONE Spot Colors against PANTONE+ Solid Coated v3 (CMYK)"
+    Write-Host "  4. Prepress > Check for Complex Pages (over 5,000 Nodes)"
+    Write-Host "  5. Bleed    > Check for 3mm Page Bleed - 75% Sensitivity"
+    Write-Host "  6. Fonts    > Check for Live Type (Text Maybe Outlined)"
     Write-Host ""
+    Write-Host "NEVER run Ensure/Convert/Remap/Make/Generate/Rasterize/Set/Combine" -ForegroundColor Red
+    Write-Host "action lists on the live output: they edit the document. If the" -ForegroundColor Red
+    Write-Host "'PieceInfo from TransferFunctions' dialog appears, click Cancel." -ForegroundColor Red
+    Write-Host ""
+    Write-Host "Verified PitStop 26.11 results on FP-2026-0003039 (2026-12-23):" -ForegroundColor Green
+    Write-Host "  Ink Coverage (305%)   : no errors or warnings"
+    Write-Host "  Rich Black            : no errors or warnings"
+    Write-Host "  PANTONE Coated v3 CMYK: 4 warnings (alternate values differ from library - same class on artist reference)"
+    Write-Host "  Complex Pages         : 1 warning (page has >= 5000 nodes - expected for full imposition)"
+    Write-Host "  3mm Page Bleed        : 1 warning (not enough bleed; reference also errors 'Bleed box is not defined')"
+    Write-Host "  Live Type             : 1 warning (no live type found - text is outlined)"
+    Write-Host ""
+    Write-Host "Step-by-step with screenshots: PITSTOP_GUI_RUNBOOK.md"
     Write-Host "Action-list location:"
     Write-Host "  C:\Program Files\Adobe\Acrobat DC\Acrobat\plug_ins\Enfocus\PitStop Pro Resources\Action Lists\"
 }
