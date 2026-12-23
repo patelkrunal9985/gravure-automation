@@ -63,10 +63,12 @@ The engine itself never sees a NAS path and never gets ERP credentials.
 | File | Where it lives on the station | What it does |
 |---|---|---|
 | `Forge-Process.ps1` | `<engine data>\Scripts\PowerShell\` | The Run Script task calls this. It reads the job spec, runs the prepress, writes the result into the local outbox and writes the `.done` / `.error` marker. |
-| `forge-station.json` | next to `Forge-Process.ps1` | All station settings: local staging roots, python path, prepress script, log folder, CDR converter. |
+| `Forge-Separation.ps1` | `<engine data>\Scripts\PowerShell\` | The Run Script task of `swft/FORGE Separation` calls this after the PitStop separation task. It validates the transformed PDF against `<pass id>.source.json`, the job spec and `profiles.json`, files the result and report in the outbox and writes the `.done` / `.error` marker. |
+| `forge-station.json` | next to `Forge-Process.ps1` | All station settings: local staging roots, python path, prepress script, separation checker, log folder, CDR converter. |
 | `Forge-Prepress.py` | `<custom data>\dat\Gravure\` | The prepress core: scales the artwork to the repeat the order asks for, sets trim / bleed / media boxes, writes the JSON report. |
-| `profiles.json` | `<custom data>\dat\Gravure\` | Bleed, trap profile, separation order, effective resolution floor, per customer / substrate overrides. |
-| `forge_bridge.py` | `<custom data>\dat\Gravure\Forge\` | The NAS ↔ engine bridge. Polls the NAS inbox, copies files in, starts the workflow, copies the result back. |
+| `profiles.json` | `<custom data>\dat\Gravure\` | Bleed, trap profile, separation order, `ink_map`, effective resolution floor, per customer / substrate overrides. |
+| `forge_bridge.py` | `<custom data>\dat\Gravure\Forge\` | The NAS ↔ engine bridge. Polls the NAS inbox, copies files in, writes the separation source inventory, starts the action's workflow, copies the result back. |
+| `forge_separation_check.py` | `<custom data>\dat\Gravure\Forge\` | Read-only PDF colour-space checker for Separation: builds `<pass id>.source.json` before launch and validates the transformed PDF after the transform. Parses object metadata only and never loads stream payloads. |
 | `forge_nas_startup.ps1` | next to the bridge | Logon wrapper started by the scheduled task. Waits for the NAS, opens the SMB session with the stored Windows credential, maps X:/Y:/Z:, verifies the inbox/outbox, then starts the bridge. Log: `forge-startup.log`. |
 | `forge-bridge.json` | next to the bridge | Bridge settings: NAS roots, local root, engine host, ticket, java, job folder, retries, the ERPNext fallback. |
 | `forge_erp.py` | next to the bridge | Read-only ERPNext client, used only by the fallback below. |
@@ -147,7 +149,9 @@ C:\Esko\bg_data_custom_v010\dat\Gravure\forge-station.json
 | `nas_inbox_root` / `nas_outbox_root` | The NAS staging share, as a UNC path. |
 | `local_root` | The local bridge folder with `inbox`, `outbox`, `jobs` and the state file. |
 | `reports_dir` | Where the prepress report of every pass is kept (`<local root>\reports`). The worker removes its copy from the staging share, so this is the only place the full record of a run survives. |
-| `ae_host` / `ae_ticket` | The engine host and the workflow to start: `swft/FORGE Process`. |
+| `ae_host` / `ae_ticket` | The engine host and the default workflow to start: `swft/FORGE Process`. |
+| `ae_ticket_by_action` | Optional workflow per action code (`separation` → `swft/FORGE Separation`). Any action not listed uses `ae_ticket`; Process stays on `swft/FORGE Process`. |
+| `source_inventory_actions` | Actions that need the pre-transform colour-space inventory `<pass id>.source.json` (`separation`). Other actions do not write it. |
 | `ae_user` | The engine user the task runs as (`AE2211`). |
 | `job_folder` | Local folder the engine writes its task output into. Must be local, the engine creates `<job folder>\AEScriptOut\<short id>` as `BGSYSTEM`. |
 | `java` / `classpath` / `launcher` | How the workflow is started (`ForgeWorkflowLauncher`). |
@@ -528,6 +532,53 @@ or, on failure:
 ```
 <pass id>.error                         the reason
 ```
+
+## The Separation action
+
+`Separation` is a second Forge action on the Files tab (action code
+`separation`, suffix `_separation`, result state `Converted`, live row in
+`Gravure Settings → Forge → forge_actions`). It uses its own workflow ticket,
+`swft/FORGE Separation`, and leaves `swft/FORGE Process` and
+`Forge-Process.ps1` untouched. The bridge selects the workflow per action
+through `ae_ticket_by_action` in `forge-bridge.json`.
+
+```
+Start -> PITSTOPTASK (Forge Separation.eal, in place) -> RUNSCRIPT (Forge-Separation.ps1) -> OK
+```
+
+- `Forge Separation.eal` is built by `ae\build_separation_action_list.py`:
+  PitStop action 4339 `Convert process to DeviceN` with option `/0 1`
+  ("Keep overprint behaviour"), which preserves every source DeviceN /
+  Separation colour space, including non-printing spaces (`Kre *`,
+  `Dimensions and text`, `None`). Option `/0 0` is not used: it produced
+  degenerate DeviceN namesets.
+- Before launching the workflow the bridge writes the small
+  `<pass id>.source.json` sidecar next to the local staged PDF for actions in
+  `source_inventory_actions`. It records source SHA-256, size, page count,
+  top-level Separation names and DeviceN namesets. The checker walks PDF
+  object metadata without reading stream payloads, so a 1 GB artwork is not
+  loaded into memory.
+- `Forge-Separation.ps1` then runs `forge_separation_check.py check`:
+  the transformed PDF must be a different file from the source, single page,
+  PDF only, free of `/ForgePlate`, keep every source Separation / DeviceN
+  space, and contain a printing ink for every cylinder colour row of the job
+  spec (`separations`) via `profiles.json` `ink_map` / Pantone matching.
+  `Kre *`, `Dimensions and text`, `None` and `All` are never accepted as
+  printing inks. Added spaces (for example `Cyan/Magenta/Yellow/Black`) are
+  reported but allowed.
+- On success the verified PDF is filed as
+  `<pass id>__<source stem>_separation.pdf` under `outbox\separation\` with
+  `<pass id>.report.json` (`tool: forge-separation`, action `separation`) and
+  `<pass id>.done`; failures write `<pass id>.error`. The report is archived
+  by the bridge into `reports_dir` like the Process report. The bridge
+  removes `<pass id>.source.json` with the pass's other local staging files.
+- The worker never sends a source file to the station for editing; only the
+  staged copy is transformed. The original artwork is never moved, modified
+  or deleted, and the worker saves the result next to the source as
+  `<source stem>_separation.pdf` and records `Converted` on the file row.
+
+`ae\build_separation_workflow.py` builds and saves the workflow ticket; the
+AE workflow must be saved before live Separation passes are queued.
 
 ## CDR input
 

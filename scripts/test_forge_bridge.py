@@ -12,12 +12,15 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from pypdf import PdfWriter
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "station"))
@@ -92,7 +95,8 @@ class BridgeTestBase(unittest.TestCase):
         self.staged = self.nas_inbox / "process" / STAGED_NAME
         self.staged.write_bytes(b"%PDF-1.4 fake artwork")
 
-    def make_bridge(self, fallback: bool = False, grace: float = 45) -> "forge_bridge.Bridge":
+    def make_bridge(self, fallback: bool = False, grace: float = 45,
+                    extra: dict | None = None) -> "forge_bridge.Bridge":
         config = {
             "enabled": True,
             "nas_inbox_root": str(self.nas_inbox),
@@ -109,6 +113,8 @@ class BridgeTestBase(unittest.TestCase):
                 "grace_seconds": grace,
             },
         }
+        if extra:
+            config.update(extra)
         bridge = forge_bridge.Bridge(config)
         bridge.prepare()
         return bridge
@@ -384,6 +390,102 @@ class TestDelivery(BridgeTestBase):
         bridge._save_state()
         bridge.deliver_ready()
         self.assertEqual(bridge.state[PASS_ID]["state"], "delivered")
+
+
+class TestSeparationRouting(BridgeTestBase):
+    def test_the_action_map_routes_tickets_and_keeps_the_default(self):
+        bridge = self.make_bridge(extra={
+            "ae_ticket": "swft/FORGE Process",
+            "ae_ticket_by_action": {"separation": "swft/FORGE Separation"},
+        })
+        self.assertEqual(bridge.ticket_for_action("process"), "swft/FORGE Process")
+        self.assertEqual(bridge.ticket_for_action("separation"), "swft/FORGE Separation")
+        self.assertEqual(bridge.ticket_for_action("unknown"), "swft/FORGE Process")
+
+    def test_the_repo_bridge_config_routes_separation(self):
+        config = json.loads(
+            (ROOT / "station" / "forge-bridge.json").read_text(encoding="utf-8"))
+        self.assertEqual(config["ae_ticket"], "swft/FORGE Process")
+        self.assertEqual(config["ae_ticket_by_action"]["separation"],
+                         "swft/FORGE Separation")
+        self.assertIn("separation", config["source_inventory_actions"])
+
+    def test_launch_uses_the_ticket_of_the_action(self):
+        bridge = self.make_bridge(extra={
+            "ae_ticket_by_action": {"separation": "swft/FORGE Separation"},
+        })
+        in_dir = bridge.local_inbox / "separation"
+        in_dir.mkdir(parents=True, exist_ok=True)
+        (in_dir / STAGED_NAME).write_bytes(b"%PDF-1.4 fake artwork")
+        bridge.state[PASS_ID] = {
+            "pass_id": PASS_ID,
+            "action": "separation",
+            "source": STAGED_NAME,
+            "state": "staged",
+            "updated": forge_bridge.now(),
+        }
+        bridge._save_state()
+        process = mock.Mock()
+        process.poll.return_value = None
+        with mock.patch.object(forge_bridge.subprocess, "Popen",
+                               return_value=process) as popen:
+            bridge.launch()
+        command = popen.call_args[0][0]
+        self.assertEqual(command[5], "swft/FORGE Separation")
+        self.assertIn(str(in_dir / STAGED_NAME), command)
+        self.assertEqual(bridge.state[PASS_ID]["state"], "running")
+
+    def test_separation_intake_writes_the_source_inventory_and_cleanup_removes_it(self):
+        nas_action = self.nas_inbox / "separation"
+        nas_action.mkdir(parents=True)
+        staged = nas_action / STAGED_NAME
+        temp_pdf = self.tmp / "small.pdf"
+        writer = PdfWriter()
+        writer.add_blank_page(width=100, height=100)
+        with temp_pdf.open("wb") as handle:
+            writer.write(handle)
+        shutil.copy2(temp_pdf, staged)
+        spec = {
+            "pass_id": PASS_ID, "action_code": "separation",
+            "action_label": "Separation", "output_suffix": "_separation",
+            "result_state": "Converted", "source_filename": "KG2627070276.pdf",
+        }
+        (nas_action / f"{PASS_ID}.job.json").write_text(
+            json.dumps(spec), encoding="utf-8")
+
+        bridge = self.make_bridge(extra={"source_inventory_actions": ["separation"]})
+        found = bridge.staged_files()
+        self.assertEqual([(a, p) for a, p, _f, _s in found],
+                         [("separation", PASS_ID)])
+        bridge.intake()
+
+        local_dir = bridge.local_inbox / "separation"
+        inventory_path = local_dir / f"{PASS_ID}.source.json"
+        self.assertTrue((local_dir / STAGED_NAME).is_file())
+        self.assertTrue(inventory_path.is_file())
+        inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
+        self.assertTrue(inventory["ok"], inventory.get("error"))
+        self.assertEqual(inventory["pages"], 1)
+        self.assertEqual(inventory["source_size"], staged.stat().st_size)
+        self.assertEqual(inventory["source_sha256"],
+                         forge_bridge.sha256(staged))
+
+        record = bridge.state[PASS_ID]
+        self.assertEqual(record["action"], "separation")
+        self.assertEqual(record["state"], "staged")
+        self.assertTrue(bridge.cleanup(PASS_ID, record))
+        self.assertFalse((local_dir / STAGED_NAME).exists())
+        self.assertFalse((local_dir / f"{PASS_ID}.job.json").exists())
+        self.assertFalse(inventory_path.exists())
+
+    def test_process_intake_does_not_write_a_source_inventory(self):
+        spec = self.nas_inbox / "process" / f"{PASS_ID}.job.json"
+        spec.write_text(json.dumps({"pass_id": PASS_ID, "action_code": "process"}),
+                        encoding="utf-8")
+        bridge = self.make_bridge(extra={"source_inventory_actions": ["separation"]})
+        bridge.intake()
+        self.assertFalse(
+            (bridge.local_inbox / "process" / f"{PASS_ID}.source.json").exists())
 
 
 if __name__ == "__main__":

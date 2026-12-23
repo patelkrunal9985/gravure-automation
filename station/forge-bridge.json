@@ -11,6 +11,12 @@
   "log_file": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\bridge-events.jsonl",
   "ae_host": "192.168.31.145",
   "ae_ticket": "swft/FORGE Process",
+  "ae_ticket_by_action": {
+    "separation": "swft/FORGE Separation"
+  },
+  "source_inventory_actions": [
+    "separation"
+  ],
   "ae_user": "AE2211",
   "job_folder": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\jobs",
   "java": "C:\\Esko\\bg_prog_fastserver_v222\\jre_x64\\bin\\java.exe",

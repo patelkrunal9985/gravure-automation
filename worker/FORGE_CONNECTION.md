@@ -75,7 +75,7 @@ after applying the schema — enabling is a separate deliberate step.
 | `forge_timeout_minutes` | 20 |
 | `forge_max_parallel` | 1 |
 | `nas_root` | `/share/KGAUTOMATION` |
-| `forge_actions` | one row: `process` / `Process` / suffix `_processed` / result `Converted` / active |
+| `forge_actions` | two rows: `process` / `Process` / suffix `_processed` / result `Converted` / active, and `separation` / `Separation` / suffix `_separation` / result `Converted` / active (appended by `scripts/add_forge_separation_action.py`, existing rows unchanged) |
 
 ## 2. Staging folders on the NAS
 
@@ -128,6 +128,15 @@ job values the station needs (customer, design width and height, repeats,
 steps, cylinder diameter, material width, print on, printing side). It is
 written **before** the artwork appears, so the station never sees a file
 without its job. It is removed with the rest of the pass's staging files.
+
+For the `separation` action the bridge additionally writes a small local-only
+`<pass id>.source.json` next to the staged copy before launch. It records the
+source PDF's SHA-256, size, page count, Separation names and DeviceN namesets;
+the station validates that the PitStop transform preserved all of them and
+that every Sales Order cylinder colour maps to a printing ink. It never goes
+to the NAS staging share and is removed with the bridge's local copies. The
+station routes each action to its own workflow ticket (`process` →
+`swft/FORGE Process`, `separation` → `swft/FORGE Separation`).
 
 The spec builder lives in `worker/forge_job_spec.py` and is used by both the
 worker and the station bridge, so both sides always produce the same spec.

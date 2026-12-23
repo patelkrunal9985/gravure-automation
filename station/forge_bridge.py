@@ -110,6 +110,16 @@ class Bridge:
         self.poll_seconds = float(config.get("poll_seconds", 10))
         self.ae_host = str(config.get("ae_host", "127.0.0.1"))
         self.ae_ticket = str(config.get("ae_ticket", "swft/FORGE Process"))
+        self.ae_ticket_by_action = {
+            str(code).strip().lower(): str(ticket).strip()
+            for code, ticket in (config.get("ae_ticket_by_action") or {}).items()
+            if str(code).strip() and str(ticket).strip()
+        }
+        self.source_inventory_actions = {
+            str(code).strip().lower()
+            for code in (config.get("source_inventory_actions") or [])
+            if str(code).strip()
+        }
         self.ae_user = str(config.get("ae_user", ""))
         self.job_folder = str(config.get("job_folder", ""))
         self.java = str(config.get("java", ""))
@@ -262,6 +272,55 @@ class Bridge:
             self._erp = ErpRead.from_file(self.erp_site, self.erp_credentials)
         return self._erp
 
+    def ticket_for_action(self, action: str) -> str:
+        """The workflow ticket for an action; the default when unmapped."""
+        return self.ae_ticket_by_action.get(str(action).lower(), self.ae_ticket)
+
+    def write_source_inventory(self, action: str, pass_id: str,
+                               local_file: Path, target_dir: Path) -> Path | None:
+        """Writes the pre-transform colour-space inventory of a staged PDF.
+
+        Only actions listed in ``source_inventory_actions`` need it. The
+        analyser reads object metadata only and never loads the PDF stream
+        payloads, so this is cheap even for a gigabyte artwork.
+        """
+        if str(action).lower() not in self.source_inventory_actions:
+            return None
+        try:
+            from forge_separation_check import build_inventory
+        except Exception as error:  # pragma: no cover - deployment guard
+            payload = {
+                "version": 1,
+                "tool": "forge-separation",
+                "ok": False,
+                "source": str(local_file),
+                "error": f"the source inventory helper is missing: {error}",
+            }
+        else:
+            try:
+                payload = build_inventory(local_file)
+            except Exception as error:  # pragma: no cover - defensive guard
+                payload = {
+                    "version": 1,
+                    "tool": "forge-separation",
+                    "ok": False,
+                    "source": str(local_file),
+                    "error": f"the source inventory could not be built: {error}",
+                }
+        target = target_dir / f"{pass_id}.source.json"
+        state = self.write_json(target, payload)
+        self.log(
+            "source-inventory",
+            pass_id=pass_id,
+            action=action,
+            file=target.name,
+            state=state,
+            ok=bool(payload.get("ok")),
+            pages=payload.get("pages"),
+            source_sha256=payload.get("source_sha256"),
+        )
+        return target
+
     def build_spec(self, pass_id: str, action: str, staged: Path) -> dict:
         """Builds the job spec of a pass whose worker did not write one.
 
@@ -368,6 +427,7 @@ class Bridge:
                     # the worker runs an older build and writes no spec, so the
                     # bridge reads the job from ERPNext itself (read only)
                     self.write_json(local_spec, self.build_spec(pass_id, action, staged))
+                self.write_source_inventory(action, pass_id, local_file, target_dir)
             except (OSError, FileExistsError, ErpReadError) as error:
                 self.log("intake-failed", pass_id=pass_id, action=action, reason=str(error))
                 try:
@@ -412,13 +472,14 @@ class Bridge:
                 record["state"] = "lost"
                 record["updated"] = now()
                 continue
+            ticket = self.ticket_for_action(action)
             command = [
                 self.java,
                 "-cp",
                 self.classpath,
                 self.launcher,
                 self.ae_host,
-                self.ae_ticket,
+                ticket,
                 str(local_file),
             ]
             if self.ae_user:
@@ -445,7 +506,8 @@ class Bridge:
             record["started"] = now()
             record["attempts"] = int(record.get("attempts", 0)) + 1
             record["updated"] = now()
-            self.log("launch", pass_id=pass_id, action=action, file=record["source"])
+            self.log("launch", pass_id=pass_id, action=action, file=record["source"],
+                     ticket=ticket)
             self._save_state()
 
     # ---------------------------------------------------------------- delivery
@@ -575,7 +637,7 @@ class Bridge:
             try:
                 if not item.is_file():
                     continue
-                if item.name == f"{pass_id}.job.json" or item.name.startswith(f"{pass_id}__"):
+                if item.name in (f"{pass_id}.job.json", f"{pass_id}.source.json") or item.name.startswith(f"{pass_id}__"):
                     item.unlink()
             except OSError as error:
                 ok = False

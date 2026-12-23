@@ -5,8 +5,8 @@
 .DESCRIPTION
   Copies the station toolkit into the two places Automation Engine expects:
 
-    Forge-Process.ps1 + forge-station.json -> <AE data>\Scripts\PowerShell\
-    Forge-Prepress.py + profiles.json       -> <custom data>\dat\Gravure\
+    Forge-Process.ps1 + Forge-Separation.ps1 + forge-station.json -> <AE data>\Scripts\PowerShell\
+    Forge-Prepress.py + profiles.json                              -> <custom data>\dat\Gravure\
 
   The existing profiles.json is backed up before it is replaced, because the
   older Assemble-ArtworkPdf.ps1 script reads the same file.
@@ -54,6 +54,7 @@ function Install-File([string] $From, [string] $To) {
 }
 
 Install-File (Join-Path $SourceRoot 'Forge-Process.ps1')    (Join-Path $scriptDir 'Forge-Process.ps1')
+Install-File (Join-Path $SourceRoot 'Forge-Separation.ps1') (Join-Path $scriptDir 'Forge-Separation.ps1')
 Install-File (Join-Path $SourceRoot 'forge-station.json')   (Join-Path $scriptDir 'forge-station.json')
 Install-File (Join-Path $SourceRoot 'Forge-Prepress.py')    (Join-Path $gravureDir 'Forge-Prepress.py')
 Install-File (Join-Path $SourceRoot 'profiles.json')        (Join-Path $gravureDir 'profiles.json')
@@ -71,9 +72,10 @@ foreach ($sub in @('inbox', 'outbox', 'jobs', 'launcher')) {
   }
 }
 
-Install-File (Join-Path $SourceRoot 'forge_bridge.py')      (Join-Path $bridgeDir 'forge_bridge.py')
-Install-File (Join-Path $SourceRoot 'forge_erp.py')         (Join-Path $bridgeDir 'forge_erp.py')
-Install-File (Join-Path $SourceRoot 'forge-bridge.json')    (Join-Path $bridgeDir 'forge-bridge.json')
+Install-File (Join-Path $SourceRoot 'forge_bridge.py')       (Join-Path $bridgeDir 'forge_bridge.py')
+Install-File (Join-Path $SourceRoot 'forge_erp.py')          (Join-Path $bridgeDir 'forge_erp.py')
+Install-File (Join-Path $SourceRoot 'forge_separation_check.py') (Join-Path $bridgeDir 'forge_separation_check.py')
+Install-File (Join-Path $SourceRoot 'forge-bridge.json')     (Join-Path $bridgeDir 'forge-bridge.json')
 # Logon wrapper started by the ForgeStationBridge task: waits for the NAS,
 # authenticates with the stored Windows credential, maps X:/Y:/Z: and only
 # then starts the bridge.
