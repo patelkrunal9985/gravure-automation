@@ -26,7 +26,6 @@ frappe.ui.form.on("Gravure Job", {
 			});
 		});
 
-		// Show the block state up front instead of failing on save.
 		const problems = (frm.doc.provenance || []).filter(
 			(r) => !r.source || r.source === "UNKNOWN"
 		).length;

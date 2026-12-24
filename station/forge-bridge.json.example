@@ -1,0 +1,33 @@
+{
+  "nas_inbox_root": "\\\\192.168.31.15\\forge_staging\\inbox",
+  "nas_outbox_root": "\\\\192.168.31.15\\forge_staging\\outbox",
+  "local_root": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge",
+  "reports_dir": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\reports",
+  "state_file": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\bridge-state.json",
+  "log_file": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\bridge-events.jsonl",
+  "poll_seconds": 10,
+  "ae_host": "127.0.0.1",
+  "ae_ticket": "swft/FORGE Process",
+  "ae_ticket_by_action": {
+    "separation": "swft/FORGE Separation"
+  },
+  "source_inventory_actions": [
+    "separation"
+  ],
+  "ae_user": "AE2211",
+  "job_folder": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\jobs",
+  "java": "C:\\Program Files\\Java\\jre1.8.0\\bin\\java.exe",
+  "classpath": "C:\\Esko\\bg_data_fastserver_v100\\classes\\*",
+  "launcher": "ForgeWorkflowLauncher",
+  "launcher_timeout_seconds": 1800,
+  "max_attempts": 3,
+  "retry_seconds": 60,
+  "keep_local_files": false,
+  "http_port": 8789,
+  "erp_fallback": {
+    "enabled": false,
+    "site": "https://krunal.kreativgravures.com",
+    "credentials_file": "\\\\192.168.31.15\\container\\gravure-worker\\worker.env",
+    "grace_seconds": 45
+  }
+}

@@ -67,11 +67,45 @@ def safe_root(root: str, allowed_name: str | None = None) -> Path:
     return Path(raw).expanduser()
 
 
+def _erp_posix_to_unc(raw: str, root: Path) -> Path | None:
+    r"""Convert an ERP POSIX path (/share/KGAUTOMATION/...) to a UNC path
+    comparable with the given root.
+
+    ERP stores job_folder as POSIX (/share/KGAUTOMATION/...). On Windows that
+    resolves to C:\share\KGAUTOMATION\... which does not match the UNC root
+    (\\host\KGAUTOMATION\). Convert /share/KGAUTOMATION/... to
+    \\<host>\KGAUTOMATION\... using the host from root.
+    """
+    s = str(raw)
+    if not s.startswith("/share/KGAUTOMATION/"):
+        return None
+    root_str = str(root)
+    if not root_str.startswith("\\\\"):
+        return None
+    unc_parts = root_str.strip("\\").split("\\", 1)
+    if len(unc_parts) != 2:
+        return None
+    host = unc_parts[0]
+    rest = s[len("/share/KGAUTOMATION/"):]
+    unc_path = f"\\\\{host}\\KGAUTOMATION\\{rest}"
+    return Path(unc_path)
+
+
 def assert_inside(path: Path, root: Path) -> Path:
     """Fail closed if the path escapes the root (e.g. '..' in a customer name)."""
     try:
         path.resolve().relative_to(root.resolve())
     except ValueError:
+        # ERP stores POSIX paths (/share/KGAUTOMATION/...). On Windows those
+        # resolve to C:\share\... which doesn't match the UNC root. Try
+        # converting before refusing.
+        converted = _erp_posix_to_unc(path, root)
+        if converted is not None:
+            try:
+                converted.resolve().relative_to(root.resolve())
+                return path
+            except ValueError:
+                pass
         raise RuleError(f"Refusing to write outside the configured root: {path}")
     return path
 
