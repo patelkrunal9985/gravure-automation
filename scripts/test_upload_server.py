@@ -133,6 +133,9 @@ def main():
         check("ticket note cleared", row1["note"] == "")
         check("workflow advanced", erp.actions == [("Gravure Job", "JOB", "Receive Artwork")])
         check("stage row recorded", any(s.get("stage") == "Receive artwork" for s in erp.stages))
+        check("ERP full_path stays POSIX for POSIX job folder",
+              us.erp_full_path("/share/KGAUTOMATION/x", Path("/share/KGAUTOMATION/x/a.pdf"))
+              == "/share/KGAUTOMATION/x/a.pdf")
 
         print("\n= 2. replacing same name -> Superseded old row, version 2")
         row2, token2 = ticket("row-2", "JOB", "artwork.pdf")

@@ -130,6 +130,19 @@ def find_identical_existing(dest_dir: Path, digest: str,
     return None
 
 
+def erp_full_path(job_folder: str, target: Path) -> str:
+    """Path stored in ERP for an uploaded file.
+
+    ERP always stores POSIX NAS paths (``/share/KGAUTOMATION/...``). A
+    POSIX-rooted job folder on Windows comes back from ``Path`` with
+    backslashes, so convert it back before writing the row.
+    """
+    out = str(target)
+    if str(job_folder or "").strip().startswith("/"):
+        return out.replace("\\", "/")
+    return out
+
+
 class UploadService:
     """Ticket validation + streaming write + ERP audit. HTTP-agnostic (testable)."""
 
@@ -246,6 +259,7 @@ class UploadService:
             "filename": filename,
             "dest_dir": dest_dir,
             "job_dir": job_dir,
+            "job_folder": job_folder,
             "root": root,
             "uploaded_by": uploaded_by,
             "row": row,
@@ -376,6 +390,7 @@ class UploadService:
         job_name = info["job_name"]
         row_name = info["row_name"]
         target: Path = written["target"]
+        full_path = erp_full_path(info.get("job_folder", ""), target)
         got: str = written["sha256"]
         size: int = written["size"]
         previous = written["previous"]
@@ -391,7 +406,7 @@ class UploadService:
                 f for f in files
                 if f.get("name") != row_name
                 and str(f.get("full_path") or "").strip()
-                and _norm_path(f.get("full_path")) == _norm_path(target)
+                and _norm_path(f.get("full_path")) == _norm_path(full_path)
             ]
             active = [f for f in same_path if f.get("state") != SUPERSEDED_STATE]
             versions = []
@@ -418,7 +433,7 @@ class UploadService:
                 "state": "Received",
                 "filename": target.name,
                 "subfolder": info["subfolder"],
-                "full_path": str(target),
+                "full_path": full_path,
                 "size": str(size),
                 "sha256": got,
                 "version": version,
@@ -464,7 +479,7 @@ class UploadService:
                 "job_name": job_name,
                 "filename": target.name,
                 "subfolder": info["subfolder"],
-                "full_path": str(target),
+                "full_path": full_path,
                 "size": size,
                 "sha256": got,
                 "version": version,
@@ -477,7 +492,7 @@ class UploadService:
             raise
         except ErpError as exc:
             raise UploadError(
-                502, f"file saved on NAS as {target} but the ERP row update failed: "
+                502, f"file saved on NAS as {full_path} but the ERP row update failed: "
                      f"{exc.message} - fix the row or retry with the same file"
             ) from exc
 
