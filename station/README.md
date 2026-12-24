@@ -58,6 +58,19 @@ need NAS access:
 
 The engine itself never sees a NAS path and never gets ERP credentials.
 
+## Runner placement
+
+Keep the runner (Automation Engine + PitStop + `forge_bridge.py`) on the
+Windows prepress station, next to the installed PitStop/Acrobat and the engine
+data folders. The NAS remains the worker/data plane: the Forge worker stages
+files there and saves results, while the bridge runs as the interactive
+`Administrator` account to move only the pass files between the NAS staging
+share and the engine's local folders. Do not move the runner to the NAS
+container: PitStop/Acrobat and this Automation Engine installation are on
+Windows, and the staging share does not admit the engine's `BGSYSTEM`
+account. A dedicated Windows prepress VM is the scale-out option if the
+shared station becomes contended.
+
 ## Files
 
 | File | Where it lives on the station | What it does |

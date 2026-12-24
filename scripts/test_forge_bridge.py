@@ -330,6 +330,81 @@ class TestDelivery(BridgeTestBase):
         self.assertEqual(list(in_dir.iterdir()), [])
         self.assertEqual(list(out_dir.iterdir()), [])
 
+    def test_delivery_copies_the_result_before_the_done_marker(self):
+        # The worker finishes a pass as soon as it sees the marker, so the
+        # marker must be the last file that reaches the NAS outbox.
+        bridge = self.make_bridge()
+        in_dir, out_dir = self._local_pass_files(bridge)
+        (out_dir / f"{PASS_ID}.report.json").write_text("{}", encoding="utf-8")
+        bridge.state[PASS_ID] = {
+            "pass_id": PASS_ID,
+            "action": "process",
+            "source": STAGED_NAME,
+            "state": "staged",
+            "attempts": 1,
+            "updated": forge_bridge.now(),
+        }
+        bridge._save_state()
+        copied = []
+        original = bridge.copy_verified
+
+        def record(source, target):
+            copied.append(target.name)
+            return original(source, target)
+
+        with mock.patch.object(bridge, "copy_verified", side_effect=record):
+            bridge.poll()
+
+        pdf = f"{PASS_ID}__KG2627070276_processed.pdf"
+        done = f"{PASS_ID}.done"
+        self.assertEqual(copied[-1], done)
+        self.assertLess(copied.index(pdf), copied.index(done))
+        self.assertTrue((self.nas_outbox / "process" / done).is_file())
+        self.assertTrue((self.nas_outbox / "process" / pdf).is_file())
+
+    def test_a_copy_in_progress_is_hidden_from_the_worker(self):
+        # A half-written staging copy must not start with the pass prefix;
+        # otherwise the worker sees it as a finished output and fails when the
+        # zero-byte or partial temp file is scanned.
+        bridge = self.make_bridge()
+        source = self.tmp / "source.bin"
+        source.write_bytes(b"result bytes")
+        target = self.nas_outbox / "separation" / (
+            f"{PASS_ID}__KG2627070276_separation.pdf")
+        seen = {}
+        real_copy = forge_bridge.shutil.copy2
+
+        def capture(src, dst, *args, **kwargs):
+            dst = Path(dst)
+            seen["name"] = dst.name
+            self.assertTrue(dst.name.startswith("."))
+            self.assertFalse(dst.name.startswith(f"{PASS_ID}__"))
+            self.assertFalse(target.exists())
+            return real_copy(src, dst, *args, **kwargs)
+
+        with mock.patch.object(forge_bridge.shutil, "copy2", side_effect=capture):
+            state = bridge.copy_verified(source, target)
+        self.assertEqual(state, "copied")
+        self.assertEqual(seen["name"], f".{target.name}.part")
+        self.assertTrue(target.is_file())
+        self.assertEqual([p.name for p in target.parent.iterdir()], [target.name])
+
+    def test_a_failed_copy_leaves_no_temp_file(self):
+        bridge = self.make_bridge()
+        source = self.tmp / "source.bin"
+        source.write_bytes(b"result bytes")
+        target = self.tmp / "out" / "file.bin"
+
+        def fail(src, dst, *args, **kwargs):
+            Path(dst).write_bytes(b"partial")
+            raise OSError("disk full")
+
+        with mock.patch.object(forge_bridge.shutil, "copy2", side_effect=fail):
+            with self.assertRaises(OSError):
+                bridge.copy_verified(source, target)
+        self.assertFalse(target.exists())
+        self.assertEqual(list(target.parent.iterdir()), [])
+
     def test_cleanup_is_retried_when_a_local_file_was_locked(self):
         bridge = self.make_bridge()
         in_dir, out_dir = self._local_pass_files(bridge)

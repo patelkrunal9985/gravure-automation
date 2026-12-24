@@ -208,9 +208,20 @@ class Bridge:
                 f"the target already holds different content: {target}"
             )
         self.check_free_space(source, target)
-        tmp = target.with_name(target.name + ".part")
-        shutil.copy2(source, tmp)
-        tmp.replace(target)
+        # The staging copy is hidden and never carries the pass prefix, so the
+        # Forge worker cannot mistake a half-written temp file for a finished
+        # result while the rebuilt PDF is still being copied to the share.
+        tmp = target.with_name(f".{target.name}.part")
+        try:
+            shutil.copy2(source, tmp)
+            tmp.replace(target)
+        except BaseException:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+            raise
         return "copied"
 
     @staticmethod
@@ -559,14 +570,21 @@ class Bridge:
             return
 
         delivered = []
+        marker_names = {f"{pass_id}.done", f"{pass_id}.error"}
         try:
             nas_dir.mkdir(parents=True, exist_ok=True)
-            for item in sorted(out_dir.iterdir()):
-                if not item.is_file():
-                    continue
-                if not (item.name.startswith(f"{pass_id}__") or ARTIFACT_RE.match(item.name)
-                        and ARTIFACT_RE.match(item.name).group("pass") == pass_id):
-                    continue
+            # Copy every result first and the completion marker last. The
+            # worker treats the marker as "everything is ready"; it must never
+            # appear on the share while an output is still being written.
+            items = [
+                item for item in out_dir.iterdir()
+                if item.is_file()
+                and (item.name.startswith(f"{pass_id}__") or (
+                    ARTIFACT_RE.match(item.name)
+                    and ARTIFACT_RE.match(item.name).group("pass") == pass_id
+                ))
+            ]
+            for item in sorted(items, key=lambda p: (p.name in marker_names, p.name)):
                 state = self.copy_verified(item, nas_dir / item.name)
                 delivered.append({"file": item.name, "state": state})
         except (OSError, FileExistsError) as error:
