@@ -293,7 +293,7 @@ async function renderUploadPanel($panel, frm, settings, jobFolder) {
 }
 
 async function uploadOne(file, role, subfolder, frm, $prog, index, total) {
-    if (!GRAVURE_UPLOAD_URL || GRAVURE_UPLOAD_URL.indexOf("__GRAVURE_UPLOAD_URL__") === 0) {
+    if (!/^https:\/\//.test(GRAVURE_UPLOAD_URL || "")) {
         throw new Error("Upload endpoint is not configured (GRAVURE_UPLOAD_URL=" +
             JSON.stringify(GRAVURE_UPLOAD_URL) + ").");
     }

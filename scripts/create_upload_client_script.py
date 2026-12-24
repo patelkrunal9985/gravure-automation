@@ -33,7 +33,14 @@ if URL_PLACEHOLDER in script_text:
             "  $env:GRAVURE_UPLOAD_URL='https://gravure-upload.<tailnet>.ts.net'")
     if not upload_url.startswith("https://"):
         raise SystemExit(f"GRAVURE_UPLOAD_URL must start with https:// (got {upload_url!r})")
-    script_text = script_text.replace(URL_PLACEHOLDER, upload_url)
+    # Only the single declaration may hold the placeholder. A second one (for
+    # example inside a runtime validity check) would be replaced too and
+    # silently turn that check into a comparison against the live URL.
+    if script_text.count(URL_PLACEHOLDER) != 1:
+        raise SystemExit(
+            f"internal error: {URL_PLACEHOLDER} must appear exactly once in "
+            f"{JS_PATH.name} (found {script_text.count(URL_PLACEHOLDER)})")
+    script_text = script_text.replace(URL_PLACEHOLDER, upload_url, 1)
 if URL_PLACEHOLDER in script_text:
     raise SystemExit("internal error: placeholder still present in script")
 print(f"Upload endpoint: {upload_url or '(no placeholder in JS)'}")
