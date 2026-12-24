@@ -21,7 +21,7 @@
 
 // Replaced at deploy time by scripts/create_upload_client_script.py from the
 // GRAVURE_UPLOAD_URL environment variable (e.g. https://gravure-nas.tailxxxx.ts.net).
-const GRAVURE_UPLOAD_URL = "__GRAVURE_UPLOAD_URL__";
+var GRAVURE_UPLOAD_URL = "__GRAVURE_UPLOAD_URL__";
 
 frappe.ui.form.on("Gravure Job", {
     refresh(frm) {
@@ -171,7 +171,7 @@ async function renderUploadPanel($panel, frm, settings, jobFolder) {
       Drop artwork here, or click to browse
     </div>
     <div style="font-size:12px; color:#9ca3af;">
-      PDF · AI · CDR · ZIP · JPG · PNG — up to 150 MB, straight to the NAS
+      PDF · AI · CDR · ZIP · JPG · PNG — up to 1000 MB, straight to the NAS
     </div>
     <input type="file" id="gravure-file-input" multiple
            style="display:none;"
@@ -294,7 +294,8 @@ async function renderUploadPanel($panel, frm, settings, jobFolder) {
 
 async function uploadOne(file, role, subfolder, frm, $prog, index, total) {
     if (!GRAVURE_UPLOAD_URL || GRAVURE_UPLOAD_URL.indexOf("__GRAVURE_UPLOAD_URL__") === 0) {
-        throw new Error("Upload endpoint is not configured (GRAVURE_UPLOAD_URL).");
+        throw new Error("Upload endpoint is not configured (GRAVURE_UPLOAD_URL=" +
+            JSON.stringify(GRAVURE_UPLOAD_URL) + ").");
     }
     const ev = frappe.utils.escape_html;
     const token = gravureRandomHex(16); // 32 lowercase hex chars

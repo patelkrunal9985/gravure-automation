@@ -34,7 +34,7 @@ services:
       - TZ=Asia/Kolkata
       - UPLOAD_BIND=127.0.0.1
       - UPLOAD_PORT=8787
-      - MAX_UPLOAD_MB=150
+      - MAX_UPLOAD_MB=1000
       - UPLOAD_ALLOWED_ORIGINS=https://krunal.kreativgravures.com
     restart: unless-stopped
     network_mode: host

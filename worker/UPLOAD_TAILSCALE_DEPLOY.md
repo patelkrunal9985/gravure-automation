@@ -11,7 +11,7 @@ NEW: browser -> https://gravure-upload.<tailnet>.ts.net/upload -> NAS (direct, a
 - Works from anywhere a laptop is connected to the tailnet (office LAN goes direct
   at LAN speed; customer sites go over the internet at the laptop's upload speed).
 - No ERP copy, no worker download/delete, no Cloudflare request-size limit.
-- Size cap: 150 MB (configurable via `MAX_UPLOAD_MB` on the `gravure-upload` container).
+- Size cap: 1000 MB (configurable via `MAX_UPLOAD_MB` on the `gravure-upload` container).
 
 ## How the ticket works (no new ERP fields / DocType needed)
 
@@ -94,13 +94,13 @@ Checks (on the NAS / via Container Station terminal):
 docker exec gravure-upload python /app/gravure_upload_server.py --check
 ```
 Expected: authenticated user, output root `/share/KGAUTOMATION`, exists/writable,
-bind `127.0.0.1:8787`, max 150 MB.
+bind `127.0.0.1:8787`, max 1000 MB.
 
 Health check from a laptop that is on the tailnet:
 ```
 curl https://gravure-upload.<tailnet>.ts.net/health
 ```
-Expected: `{"ok": true, "service": "gravure-upload", "version": "1.0", "max_upload_mb": 150}`
+Expected: `{"ok": true, "service": "gravure-upload", "version": "1.0", "max_upload_mb": 1000}`
 (certificate can take a minute on first start).
 
 ### 4. User laptops
