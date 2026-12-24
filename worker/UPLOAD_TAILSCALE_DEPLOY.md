@@ -116,6 +116,27 @@ tailscale up --authkey=<tskey-auth-...> --hostname=<user>-laptop
 
 Only uploading laptops need this. People who only view ERP do not.
 
+### Local Network Access permission (Edge/Chrome)
+
+Modern Edge/Chrome (142+) treat requests from a public HTTPS ERP origin to a
+Tailscale/LAN IP as Local Network Access. On the first upload the browser asks
+for permission - click **Allow**, or the request is blocked before it reaches
+the upload server (the page shows "Cannot reach the upload endpoint").
+
+On a station PC managed by an administrator, pre-allow the ERP origin instead
+of clicking the prompt. Edge:
+
+```powershell
+$key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\LocalNetworkAccessAllowedForUrls'
+New-Item -Path $key -Force | Out-Null
+Set-ItemProperty -Path $key -Name '1' -Value 'https://krunal.kreativgravures.com' -Type String
+```
+
+Chrome uses the same value under
+`HKLM:\SOFTWARE\Policies\Google\Chrome\LocalNetworkAccessAllowedForUrls`.
+Add the production ERP origin when it differs, then restart the browser and
+reload the ERP page. Check `edge://policy` / `chrome://policy` if unsure.
+
 ### 5. Deploy the ERP Client Script
 
 From this repo machine (with `engine/.env` configured):

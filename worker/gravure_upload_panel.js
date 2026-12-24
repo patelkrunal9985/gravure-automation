@@ -23,6 +23,12 @@
 // GRAVURE_UPLOAD_URL environment variable (e.g. https://gravure-nas.tailxxxx.ts.net).
 var GRAVURE_UPLOAD_URL = "__GRAVURE_UPLOAD_URL__";
 
+// One-time health probe before opening an upload ticket. Doing this straight
+// from the drop/click gesture lets the browser show its Local Network Access
+// prompt while user activation is fresh, and avoids leaving a Failed ticket
+// row when the endpoint is unreachable.
+let gravureEndpointProbe = null;
+
 frappe.ui.form.on("Gravure Job", {
     refresh(frm) {
         if (frm.is_new()) return;
@@ -88,6 +94,29 @@ function gravureFmtBytes(n) {
     if (v < 1024) return v + " B";
     if (v < 1024 * 1024) return (v / 1024).toFixed(1) + " KB";
     return (v / (1024 * 1024)).toFixed(2) + " MB";
+}
+
+function gravureProbeEndpoint() {
+    if (!/^https:\/\//.test(GRAVURE_UPLOAD_URL || "")) {
+        return Promise.reject(new Error("Upload endpoint is not configured (GRAVURE_UPLOAD_URL=" +
+            JSON.stringify(GRAVURE_UPLOAD_URL) + ")."));
+    }
+    if (!gravureEndpointProbe) {
+        const url = GRAVURE_UPLOAD_URL.replace(/\/+$/, "") + "/health";
+        gravureEndpointProbe = fetch(url, { mode: "cors", cache: "no-store" })
+            .then((resp) => {
+                if (!resp.ok) throw new Error(`health check returned HTTP ${resp.status}`);
+                return resp.json();
+            })
+            .catch((err) => {
+                gravureEndpointProbe = null;
+                const detail = (err && err.message) ? err.message : String(err);
+                throw new Error("Cannot reach the upload endpoint. Check that Tailscale is " +
+                    "connected and that this browser allows Local network access for this ERP " +
+                    `site, then try again. (${detail})`);
+            });
+    }
+    return gravureEndpointProbe;
 }
 
 async function renderUploadPanel($panel, frm, settings, jobFolder) {
@@ -297,6 +326,7 @@ async function uploadOne(file, role, subfolder, frm, $prog, index, total) {
         throw new Error("Upload endpoint is not configured (GRAVURE_UPLOAD_URL=" +
             JSON.stringify(GRAVURE_UPLOAD_URL) + ").");
     }
+    await gravureProbeEndpoint();
     const ev = frappe.utils.escape_html;
     const token = gravureRandomHex(16); // 32 lowercase hex chars
     const expires = Math.floor(Date.now() / 1000) + 900; // 15 minutes
@@ -322,7 +352,15 @@ async function uploadOne(file, role, subfolder, frm, $prog, index, total) {
                 note: ticketNote,
             },
         });
-        rowName = inserted && inserted.name;
+        // frappe.client.insert on a child table returns the *parent* document
+        // (Gravure Job) with the new row appended. Find our ticket row by its
+        // unique note rather than treating the parent job name as the row id.
+        const rows = inserted && Array.isArray(inserted.files) ? inserted.files : [];
+        const ticketRow = rows.find((f) => f && String(f.note || "") === ticketNote)
+            || rows.slice().reverse().find((f) =>
+                f && f.state === "Pending" && f.filename === file.name
+                && f.role === role && f.subfolder === subfolder);
+        rowName = ticketRow && ticketRow.name;
         if (!rowName) throw new Error("ERP did not return a row id for the upload ticket");
     } catch (err) {
         throw new Error(`could not create upload ticket in ERP: ${err.message || err}`);
@@ -399,7 +437,8 @@ function xhrUpload(file, jobName, rowName, token, onProgress) {
             }
         };
         xhr.onerror = () => reject(new Error(
-            "Cannot reach the upload endpoint — is Tailscale connected on this laptop?"));
+            "Cannot reach the upload endpoint — check Tailscale is connected and that " +
+            "this browser allows Local network access for this ERP site."));
         xhr.ontimeout = () => reject(new Error("Upload timed out"));
         xhr.onabort = () => reject(new Error("Upload aborted"));
         xhr.send(file);
