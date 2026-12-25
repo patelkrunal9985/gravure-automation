@@ -450,6 +450,27 @@ ERPNext is called `Artpro JPG`. `XML` is no longer a role or scanned folder.
   `Folders Created` to `Files Received`. A job already further along is never
   moved back.
 
+### 8.5 Missing files (worker 1.7)
+
+A NAS scan is still read-only and never deletes an ERP row. Instead, when an
+active row's file is gone from its job folder:
+
+- The first scan records an error marker but keeps the row's state.
+- If the file is still absent on the next scan, the row becomes
+  `state = Missing` with an error note showing the path, previous state and
+  first-absent time; a `File missing` stage (`BLOCKED`) is added to the job.
+- If the file comes back before confirmation, the marker is cleared. A
+  `Missing` row whose file reappears is restored to its previous state.
+- `Pending`, `Failed` and `Superseded` rows are ignored, and no row is marked
+  `Missing` if the job folder itself cannot be read.
+- `Missing` rows cannot be queued for Forge (the forge worker also refuses
+  them). The row stays in the Files table for audit; it is never deleted.
+
+Gravure File `state` options therefore include `Superseded` and `Missing`.
+Deploying this change requires overwriting `gravure_worker.py` and
+`gravure_forge.py` in `/share/Container/gravure-worker/` and restarting the
+worker and forge containers.
+
 ## 9. Uploads: same name = overwrite (worker 1.4)
 
 An upload whose file name already exists in the target folder **replaces it in

@@ -11,7 +11,7 @@
   {"fieldname": "role", "fieldtype": "Select", "in_list_view": 1, "label": "Role", "options": "\nCustomer\nKreativ\nArtpro Approved\nXML", "columns": 2},
   {"fieldname": "size", "fieldtype": "Data", "label": "Size", "columns": 1},
   {"fieldname": "sha256", "fieldtype": "Data", "label": "SHA-256", "columns": 2, "description": "Required: proves which file went to the customer"},
-  {"fieldname": "state", "fieldtype": "Select", "in_list_view": 1, "label": "State", "options": "\nReceived\nConverted\nGenerated\nManual\nFailed", "columns": 2},
+  {"fieldname": "state", "fieldtype": "Select", "in_list_view": 1, "label": "State", "options": "\nPending\nReceived\nConverted\nGenerated\nManual\nSuperseded\nMissing\nFailed", "columns": 2},
   {"fieldname": "version", "fieldtype": "Int", "label": "Version", "default": "1"}
  ],
  "index_web_pages_for_search": 0,

@@ -19,7 +19,7 @@ APPLY = "--apply" in sys.argv
 
 NEW_ROLE_OPTIONS = "\n".join(["Customer", "Kreativ", "JPG", "Artpro JPG", "Navigator"])
 NEW_STATE_OPTIONS = "\n".join(
-    ["Pending", "Received", "Converted", "Generated", "Manual", "Superseded", "Failed"]
+    ["Pending", "Received", "Converted", "Generated", "Manual", "Superseded", "Missing", "Failed"]
 )
 
 meta = fr.get("/api/resource/DocType/Gravure%20File")

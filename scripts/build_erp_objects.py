@@ -138,7 +138,7 @@ GRAVURE_FILE = {
          "options": "\nCustomer\nKreativ\nArtpro Approved\nXML\nNavigator",
          "in_list_view": 1, "columns": 2},
         {"fieldname": "state", "fieldtype": "Select", "label": "State",
-         "options": "\nReceived\nConverted\nGenerated\nManual\nFailed",
+         "options": "\nPending\nReceived\nConverted\nGenerated\nManual\nSuperseded\nMissing\nFailed",
          "in_list_view": 1, "columns": 2},
         {"fieldname": "size", "fieldtype": "Data", "label": "Size"},
         {"fieldname": "sha256", "fieldtype": "Data", "label": "SHA-256",

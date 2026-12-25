@@ -30,7 +30,8 @@ import frappe_rest as fr  # noqa: E402
 APPLY = "--apply" in sys.argv
 
 NEW_STATE_OPTIONS = "\n".join(
-    ["Pending", "Received", "Converted", "Generated", "Manual", "Failed"]
+    ["Pending", "Received", "Converted", "Generated", "Manual",
+     "Superseded", "Missing", "Failed"]
 )
 
 FILE_FIELDS = [

@@ -173,7 +173,7 @@ function makeFrm(files) {
         var baseRow = { name: "row1", filename: "graphics.pdf", full_path: "/x/KGAUTOMATION/job/Kreativ Files/graphics.pdf", sha256: "abc", state: "Received" };
         check("active pass blocks selection", gravureForgeRowEligible(baseRow, { byRow: grouped }) === false);
         check("normal row is eligible", gravureForgeRowEligible(baseRow, { byRow: {} }) === true);
-        ["Pending", "Failed", "Superseded"].forEach(function (state) {
+        ["Pending", "Failed", "Superseded", "Missing"].forEach(function (state) {
             check("not eligible state " + state,
                 gravureForgeRowEligible(Object.assign({}, baseRow, { state: state }), { byRow: {} }) === false);
         });

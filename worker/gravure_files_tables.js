@@ -12,6 +12,8 @@
  *
  * Rows with state='Superseded' (replaced by a later upload of the same name)
  * are collapsed behind a "Show history" toggle, never deleted.
+ * Rows with state='Missing' (file gone from the NAS for two scans) stay in
+ * place with a red error note and cannot be queued for Forge.
  *
  * Forge (Kreativ Files only):
  *   - tick one or more file rows, choose a Forge action and click "Forge selected"
@@ -158,7 +160,8 @@ function gravureForgeView(frm) {
 function gravureForgeRowEligible(row, view) {
     if (!row || !row.name) return false;
     const state = String(row.state || "").trim();
-    if (state === "Pending" || state === "Failed" || state === "Superseded") return false;
+    if (state === "Pending" || state === "Failed" || state === "Superseded"
+        || state === "Missing") return false;
     if (!String(row.filename || "").trim()) return false;
     if (!String(row.full_path || "").trim()) return false;
     if (!String(row.sha256 || "").trim()) return false;

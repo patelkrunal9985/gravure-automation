@@ -534,7 +534,7 @@ class ForgeProcessor:
                               f"source file row {row_name} is no longer on job {job_name}")
 
         state = _s(row, "state")
-        if state in ("Superseded", "Failed", "Pending"):
+        if state in ("Superseded", "Failed", "Pending", "Missing"):
             raise PassFailure(STATUS_FAILED,
                               f"source file is not available (state={state or 'blank'})")
 

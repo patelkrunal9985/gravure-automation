@@ -77,8 +77,8 @@ from folder_rule import (
     safe_root,
 )
 
-WORKER_VERSION = "1.6"
-USER_AGENT = "GravureWorker/1.6 (+https://kreativgravures.com)"
+WORKER_VERSION = "1.7"
+USER_AGENT = "GravureWorker/1.7 (+https://kreativgravures.com)"
 
 PENDING_STATES = ("Draft", "Folders Requested")
 FOLDER_ACTION = "Create Folders"
@@ -109,6 +109,12 @@ DISCOVERY_FOLDER_ROLE = {
 }
 MANUAL_STATE = "Manual"
 SUPERSEDED_STATE = "Superseded"
+MISSING_STATE = "Missing"
+# States whose full_path is still expected to point at a real file on the NAS.
+# A row in one of these states is marked Missing only after it is absent on two
+# consecutive scans (the first scan records an error marker).
+ACTIVE_FILE_STATES = ("Received", "Converted", "Generated", "Manual")
+MISSING_FIRST_PREFIX = "Not found on NAS (first seen "
 NOTE_MAX = 300
 # temp files written by write_over_file(); never reported as Manual rows
 TEMP_MARKER = ".part-"
@@ -517,6 +523,132 @@ def _merge_refreshed(files: list, refreshed: list) -> list:
     return out
 
 
+def _merge_row_states(files: list, updates: list) -> list:
+    """Apply state/error updates from scan_missing_files (new list)."""
+    by_name = {u.get("name"): u for u in updates if u.get("name")}
+    if not by_name:
+        return files
+    out = []
+    for row in files:
+        patch = by_name.get(row.get("name"))
+        if not patch:
+            out.append(row)
+            continue
+        merged = dict(row)
+        for key in ("state", "error"):
+            merged[key] = patch.get(key, "")
+        out.append(merged)
+    return out
+
+
+def _path_is_inside_job(path: Path, folder: Path) -> bool:
+    """True only when path is a descendant of the job folder (case-safe)."""
+    try:
+        a = os.path.normcase(os.path.abspath(str(path)))
+        b = os.path.normcase(os.path.abspath(str(folder)))
+        return a != b and os.path.commonpath([a, b]) == b
+    except (OSError, ValueError):
+        return False
+
+
+def _missing_first_seen(error: str) -> str:
+    """Extract the timestamp from a first-scan marker."""
+    if not error.startswith(MISSING_FIRST_PREFIX):
+        return ""
+    end = error.find(")", len(MISSING_FIRST_PREFIX))
+    if end < 0:
+        return ""
+    return error[len(MISSING_FIRST_PREFIX):end].strip()
+
+
+def _missing_previous_state(error: str) -> str:
+    """Extract the state to restore from a confirmed Missing row's error."""
+    idx = error.rfind("(was ")
+    if idx < 0:
+        return ""
+    end = error.find(", first absent ", idx)
+    if end < 0:
+        return ""
+    return error[idx + 5:end].strip()
+
+
+def scan_missing_files(folder: Path, existing_files: list, root: Path) -> list:
+    """READ-ONLY: find ERP rows whose file is gone from this job folder.
+
+    A row is marked Missing only after the file is absent on two consecutive
+    scans: the first scan stores an error marker, the next scan confirms it.
+    That avoids false positives while a file is being moved/replaced. If the
+    file is back before confirmation, the marker is cleared. A Missing row is
+    restored to its previous state if the same path reappears.
+
+    Nothing on the NAS is written, renamed or deleted, and ERP rows are never
+    removed - only their state/error change. If the job folder itself cannot be
+    read (for example the share is not mounted), nothing is marked Missing.
+    """
+    folder = assert_inside(Path(folder), root)
+    try:
+        if not folder.is_dir():
+            return []
+    except OSError:
+        return []
+
+    now = _now()
+    updates = []
+    for row in existing_files or []:
+        name = str(row.get("name") or "").strip()
+        state = str(row.get("state") or "").strip()
+        raw_path = str(row.get("full_path") or "").strip()
+        if not name or not raw_path:
+            continue
+        if state not in ACTIVE_FILE_STATES and state != MISSING_STATE:
+            continue
+        try:
+            path = assert_inside(Path(raw_path), root)
+        except RuleError:
+            continue
+        if not _path_is_inside_job(path, folder):
+            continue
+        error = str(row.get("error") or "").strip()
+        try:
+            present = path.is_file()
+        except OSError:
+            continue
+
+        common = {
+            "name": name,
+            "filename": row.get("filename"),
+            "subfolder": row.get("subfolder"),
+            "full_path": raw_path,
+        }
+
+        if state == MISSING_STATE:
+            if present:
+                prev = _missing_previous_state(error)
+                if prev in ACTIVE_FILE_STATES:
+                    updates.append(dict(common, state=prev, error="",
+                                        action="restored", previous_state=prev))
+            continue
+
+        if present:
+            if error.startswith(MISSING_FIRST_PREFIX):
+                updates.append(dict(common, state=state, error="", action="cleared"))
+            continue
+
+        if error.startswith(MISSING_FIRST_PREFIX):
+            first_seen = _missing_first_seen(error) or now
+            msg = (f"Missing on NAS - file not found at {raw_path} "
+                   f"(was {state}, first absent {first_seen})")
+            updates.append(dict(common, state=MISSING_STATE, error=msg[:1000],
+                                action="marked", previous_state=state,
+                                first_seen=first_seen))
+        else:
+            msg = (f"{MISSING_FIRST_PREFIX}{now}); will mark Missing on next "
+                   "scan if still absent")
+            updates.append(dict(common, state=state, error=msg,
+                                action="first_seen"))
+    return updates
+
+
 
 def stage_row(stage: str, state: str, text: str, started: str, finished: str | None = None):
     return {
@@ -866,6 +998,11 @@ class Worker:
             except (RuleError, OSError) as exc:
                 log(f"  WARN  discovery {name}: {exc}")
                 continue
+            try:
+                missing_updates = scan_missing_files(Path(folder), files, self.root)
+            except (RuleError, OSError) as exc:
+                log(f"  WARN  missing check {name}: {exc}")
+                missing_updates = []
 
             try:
                 requested = bool(int(job.get("scan_requested") or 0)) or \
@@ -878,6 +1015,15 @@ class Worker:
                     log(f"  WOULD add Manual row {r['subfolder']}/{r['filename']} to {name}")
                 for r in refreshed:
                     log(f"  WOULD refresh fingerprint of {r.get('filename')} on {name}")
+                for u in missing_updates:
+                    if u["action"] == "marked":
+                        log(f"  WOULD mark Missing on NAS: {u['subfolder']}/{u['filename']} on {name}")
+                    elif u["action"] == "restored":
+                        log(f"  WOULD restore {u['subfolder']}/{u['filename']} to "
+                            f"{u['previous_state']} on {name}")
+                    elif u["action"] == "first_seen":
+                        log(f"  WOULD note missing file (first scan): "
+                            f"{u['subfolder']}/{u['filename']} on {name}")
                 if requested:
                     log(f"  WOULD clear scan_requested on {name}")
                 continue
@@ -887,9 +1033,9 @@ class Worker:
                     log(f"  HASH  {name}: refreshed fingerprint of {r.get('filename')} "
                         f"(sha {str(r.get('sha256'))[:12]})")
 
-            if new_rows or refreshed or requested:
+            if new_rows or refreshed or missing_updates or requested:
                 payload = {}
-                if new_rows or refreshed:
+                if new_rows or refreshed or missing_updates:
                     # The Forge worker can add a row at the same time. The list
                     # that is written must be the current one, otherwise a row
                     # that was added in the meantime is lost.
@@ -902,6 +1048,7 @@ class Worker:
                     except ErpError:
                         pass
                     merged = _merge_refreshed(current_files, refreshed)
+                    merged = _merge_row_states(merged, missing_updates)
                     known = {_norm_path(r.get("full_path") or "") for r in merged}
                     merged += [r for r in new_rows
                                if _norm_path(r.get("full_path") or "") not in known]
@@ -913,6 +1060,31 @@ class Worker:
                 except ErpError as exc:
                     log(f"  WARN  discovery {name}: could not write rows: {exc}")
                     continue
+            for u in missing_updates:
+                if u["action"] == "marked":
+                    log(f"  MISSING {name}: {u['subfolder']}/{u['filename']} "
+                        f"marked Missing on NAS")
+                    self._add_stage(
+                        name, "File missing", "BLOCKED",
+                        f"File no longer on NAS: {u['subfolder']}/{u['filename']} "
+                        f"({u['full_path']}) - Files row marked Missing; nothing deleted.",
+                        _now(),
+                    )
+                elif u["action"] == "restored":
+                    log(f"  OK    {name}: {u['subfolder']}/{u['filename']} is back on NAS "
+                        f"(restored to {u['previous_state']})")
+                    self._add_stage(
+                        name, "File restored", "DONE",
+                        f"File is back on NAS: {u['subfolder']}/{u['filename']} "
+                        f"({u['full_path']}) - Files row restored to {u['previous_state']}.",
+                        _now(),
+                    )
+                elif u["action"] == "cleared":
+                    log(f"  OK    {name}: {u['subfolder']}/{u['filename']} is back on NAS "
+                        f"(missing check cleared)")
+                elif u["action"] == "first_seen":
+                    log(f"  WARN  {name}: {u['subfolder']}/{u['filename']} not found on NAS "
+                        f"(first scan; will confirm on next scan)")
             if new_rows:
                 added += len(new_rows)
                 log(f"  OK    {name}: +{len(new_rows)} Manual file(s) from NAS")

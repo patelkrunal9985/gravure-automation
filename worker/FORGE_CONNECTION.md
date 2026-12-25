@@ -418,7 +418,9 @@ installed). No ERP, NAS or station is contacted by any of the tests.
      in ERP. Rows whose size **and** mtime both still match are trusted without
      re-reading (deliberate trade-off: no re-hashing every file every scan).
      `Received` rows are never rewritten by a scan, and a missing file never
-     deletes a row.
+     deletes a row. From worker 1.7, a missing file is instead marked
+     `state = Missing` after two consecutive scans (see §8.5 in `DEPLOY.md`);
+     the row is restored to its previous state if the file comes back.
   Rows broken *before* 1.6 can be repaired once with
   `scripts/fix_stale_manual_hash.py` (dry run first): it re-reads the real file
   and rewrites `sha256` / `size` / `uploaded_on` on that one row. Nothing on the

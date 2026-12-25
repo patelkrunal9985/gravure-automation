@@ -294,6 +294,108 @@ def main():
                       if r.get("full_path") == str(forged)) == 1,
                   str(written))
 
+        print("\n= 11. Missing files: two scans, restore, guards")
+        root2 = Path(td) / "KGAUTOMATION2"
+        job2 = root2 / "2627" / "July" / "CUST2" / "JOB2"
+        jpg2 = job2 / "JPG"
+        jpg2.mkdir(parents=True)
+        elsewhere = root2 / "2627" / "July" / "OTHER" / "JOB3" / "JPG"
+        elsewhere.mkdir(parents=True)
+
+        gone = jpg2 / "gone.jpg"
+        gone.write_bytes(b"GONE-SOON")
+        old = time.time() - 3600
+        os.utime(gone, (old, old))
+        row = {"name": "row_gone", "filename": "gone.jpg", "state": "Received",
+               "full_path": str(gone), "sha256": sha(b"GONE-SOON")}
+        check("present file -> no update",
+              gw.scan_missing_files(job2, [row], root2) == [])
+
+        gone.unlink()
+        first = gw.scan_missing_files(job2, [row], root2)
+        check("first absent scan -> first_seen only", len(first) == 1
+              and first[0]["action"] == "first_seen"
+              and first[0]["state"] == "Received", str(first))
+        if first:
+            check("first scan keeps state, stores marker",
+                  first[0]["error"].startswith(gw.MISSING_FIRST_PREFIX))
+            row_after_first = dict(row, error=first[0]["error"])
+            second = gw.scan_missing_files(job2, [row_after_first], root2)
+            check("second absent scan -> Missing", len(second) == 1
+                  and second[0]["action"] == "marked"
+                  and second[0]["state"] == "Missing", str(second))
+            row_missing = dict(row_after_first, state="Missing",
+                               error=second[0]["error"])
+            if second:
+                check("Missing note records previous state and path",
+                      "(was Received, first absent " in second[0]["error"]
+                      and str(gone) in second[0]["error"], second[0]["error"])
+            check("third absent scan is idempotent",
+                  gw.scan_missing_files(job2, [row_missing], root2) == [])
+
+            gone.write_bytes(b"BACK")
+            restored = gw.scan_missing_files(job2, [row_missing], root2)
+            check("returning file restored to previous state", len(restored) == 1
+                  and restored[0]["action"] == "restored"
+                  and restored[0]["state"] == "Received"
+                  and restored[0]["error"] == "", str(restored))
+
+        # File returns before the second scan -> marker cleared, still Received.
+        gone.unlink()
+        row_marker = dict(row, error=f"{gw.MISSING_FIRST_PREFIX}2026-12-25 10:00:00); test")
+        gone.write_bytes(b"BACK")
+        cleared = gw.scan_missing_files(job2, [row_marker], root2)
+        check("returning file clears first-scan marker",
+              len(cleared) == 1 and cleared[0]["action"] == "cleared"
+              and cleared[0]["state"] == "Received"
+              and cleared[0]["error"] == "", str(cleared))
+
+        # A row pointing outside this job folder is never touched.
+        other_file = elsewhere / "other.jpg"
+        other_row = {"name": "row_other", "filename": "other.jpg", "state": "Received",
+                     "full_path": str(other_file), "sha256": "0" * 64}
+        check("outside job folder skipped",
+              gw.scan_missing_files(job2, [other_row], root2) == [])
+
+        # Non-active states are ignored.
+        ignored = [
+            {"name": "r_pending", "state": "Pending", "full_path": str(gone)},
+            {"name": "r_failed", "state": "Failed", "full_path": str(gone)},
+            {"name": "r_super", "state": "Superseded", "full_path": str(gone)},
+        ]
+        check("Pending/Failed/Superseded ignored",
+              gw.scan_missing_files(job2, ignored, root2) == [])
+
+        # If the job folder itself is unavailable, mark nothing Missing.
+        check("missing job folder -> no updates",
+              gw.scan_missing_files(job2 / "nope", [row], root2) == [])
+
+        print("\n= 12. discover_manual_files writes Missing state and stage to ERP")
+        gone2 = jpg2 / "second.jpg"
+        gone2.write_bytes(b"SECOND")
+        gone2.unlink()
+        marker_error = f"{gw.MISSING_FIRST_PREFIX}2026-12-25 10:00:00); marker"
+        erp_row = {"name": "row_second", "filename": "second.jpg",
+                   "state": "Received", "full_path": str(gone2),
+                   "subfolder": "JPG", "error": marker_error,
+                   "sha256": sha(b"SECOND")}
+        fake5 = FakeErp(
+            jobs=[{"name": "JOB2", "job_folder": str(job2), "scan_requested": 0}],
+            docs={"JOB2": {"name": "JOB2", "files": [erp_row], "scan_requested": 0,
+                           "workflow_state": "Files Received", "stages": []}},
+        )
+        w5 = gw.Worker(fake5, root2)
+        w5.discover_manual_files()
+        file_payloads = [u[2] for u in fake5.updates if "files" in u[2]]
+        check("Missing state written to ERP", len(file_payloads) == 1
+              and file_payloads[0]["files"][0]["state"] == "Missing",
+              str(fake5.updates))
+        stage_updates = [u[2] for u in fake5.updates if "stages" in u[2]]
+        check("File missing stage recorded", len(stage_updates) == 1
+              and stage_updates[0]["stages"][-1]["stage"] == "File missing",
+              str(stage_updates))
+        check("no workflow action on Missing", fake5.actions == [])
+
     print(f"\n{'ALL PASSED' if not fail else str(fail) + ' FAILED'}")
     return 1 if fail else 0
 
