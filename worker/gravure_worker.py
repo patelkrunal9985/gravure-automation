@@ -971,7 +971,7 @@ class Worker:
             log(f"idle \u00b7 root={self.root}")
 
         if jobs:
-            log(f"{len(jobs)} job(s) waiting for folders \u2192 root={self.root}")
+            log(f"{len(jobs)} job(s) waiting for folders -> root={self.root}")
             for job in jobs:
                 log(f"- {job.get('name')}  ({job.get('workflow_state')})")
                 self.process(job)
