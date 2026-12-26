@@ -680,6 +680,36 @@ def _source_cache_key(raw: Any, new_name: str) -> tuple[Any, ...]:
     return ("direct", id(raw), new_name)
 
 
+def _cleanup_color_space(cs: Any, writer: PdfWriter) -> Any:
+    """Return a cleaned copy of a ColorSpace dictionary.
+
+    PitStop's "Separate channels – preserve spots" action can add DeviceN
+    colour spaces whose component list contains ``/None``. ``/None`` is not a
+    valid DeviceN component colour space and causes Adobe to reject the file.
+    Replace ``/None`` with ``/DeviceGray`` so the space stays valid while
+    keeping the same component count.
+    """
+    if not isinstance(cs, DictionaryObject):
+        return cs
+    out = DictionaryObject()
+    for key in cs.keys():
+        val = _raw(cs, key)
+        if isinstance(val, ArrayObject) and len(val) > 1 and str(val[0]) == "/DeviceN":
+            comps = val[1]
+            cleaned = ArrayObject([
+                NameObject("/DeviceGray") if str(c) == "/None" else _to_writer(c, writer)
+                for c in comps
+            ])
+            out[NameObject(str(key))] = ArrayObject([
+                NameObject("/DeviceN"), cleaned,
+                NameObject("/DeviceCMYK"), _to_writer(val[2], writer) if len(val) > 2 else None,
+                _to_writer(val[3], writer) if len(val) > 3 else None,
+            ])
+        else:
+            out[NameObject(str(key))] = _to_writer(val, writer)
+    return out
+
+
 def _clone_resources_for_ink(resources: Any, reader: PdfReader, writer: PdfWriter,
                              target: _InkTarget, image_map: dict[Any, Any],
                              form_map: dict[Any, Any],
@@ -713,7 +743,8 @@ def _clone_resources_for_ink(resources: Any, reader: PdfReader, writer: PdfWrite
     cs_new = DictionaryObject()
     if isinstance(orig_cs, DictionaryObject):
         for cs_key in list(orig_cs.keys()):
-            cs_new[NameObject(str(cs_key))] = _to_writer(_raw(orig_cs, cs_key), writer)
+            cs_new[NameObject(str(cs_key))] = _cleanup_color_space(
+                _raw(orig_cs, cs_key), writer)
     # a Separation space for the target ink (used by split images)
     func = DictionaryObject({
         NameObject("/FunctionType"): NumberObject(2),
@@ -1137,7 +1168,8 @@ def split_separation(input_path: Path, output_path: Path, spec: dict[str, Any],
         if _out_res_raw is not None:
             _out_res = _resolve(_out_res_raw, writer)
             if isinstance(_out_res, DictionaryObject) and _src_cs is not None:
-                _out_res[NameObject("/ColorSpace")] = _to_writer(_src_cs, writer)
+                _out_res[NameObject("/ColorSpace")] = _cleanup_color_space(
+                    _src_cs, writer)
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = output_path.with_name(output_path.name + ".tmp")
