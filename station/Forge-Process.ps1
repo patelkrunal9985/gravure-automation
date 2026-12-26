@@ -338,8 +338,8 @@ foreach ($item in (Split-AeInputList $InputFiles)) {
 }
 
 if ($inputPaths.Count -eq 0) {
-  Write-ForgeLog 'run-error' ([ordered]@{ reason = 'no input files were handed over by Automation Engine' })
-  Write-Error 'No input files were handed over by Automation Engine'
+  Write-ForgeLog 'run-error' ([ordered]@{ reason = 'no input files were handed over by Gravure Automation' })
+  Write-Error 'No input files were handed over by Gravure Automation'
   exit 2
 }
 
