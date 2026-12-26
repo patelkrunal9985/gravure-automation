@@ -935,10 +935,14 @@ class ForgeProcessor:
                     raise PassFailure(STATUS_FAILED,
                                       f"cannot read existing output {target}: {exc}") from exc
                 if existing_sha != d["sha256"]:
-                    raise PassFailure(STATUS_FAILED,
-                                      f"output already exists with different content: "
-                                      f"{target.name} (not overwriting)")
-                d["already_there"] = True
+                    # Same name, different content: pick a unique numbered name
+                    # so the new output is saved without overwriting anything.
+                    new_name = self._unique_output_filename(dest_dir, d["final"], used)
+                    d["final"] = new_name
+                    d["target"] = dest_dir / new_name
+                    used.add(new_name.lower())
+                    target = d["target"]
+                d["already_there"] = False
 
         for d in plans:
             if d["already_there"]:
@@ -1151,6 +1155,22 @@ class ForgeProcessor:
                 except OSError:
                     pass
         self.erp.update("Gravure Job", job_name, update)
+
+    @staticmethod
+    def _unique_output_filename(dest_dir: Path, base_name: str, used: set[str]) -> str:
+        """Return a file name in ``dest_dir`` that doesn't exist yet.
+
+        If ``base_name`` is taken, appends ``_1``, ``_2``, ... before the
+        extension until a free name is found (e.g.
+        ``artwork_separation.pdf`` → ``artwork_separation_1.pdf``).
+        """
+        stem, ext = os.path.splitext(base_name)
+        candidate = base_name
+        index = 1
+        while candidate.lower() in used or (dest_dir / candidate).is_file():
+            candidate = f"{stem}_{index}{ext}"
+            index += 1
+        return candidate
 
     @staticmethod
     def _find_row(files: list, target: Path) -> dict | None:
