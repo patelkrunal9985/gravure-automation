@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import gc
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -42,6 +43,7 @@ import build_separation_action_list as eal_builder  # noqa: E402
 import build_separation_workflow as wf_builder  # noqa: E402
 import bg_ticket  # noqa: E402
 import forge_separation_check as check  # noqa: E402
+from forge_separation_split import split_separation  # noqa: E402
 from build_forge_workflow import build_ticket  # noqa: E402
 
 POWERSHELL = shutil.which("powershell") or shutil.which("pwsh")
@@ -158,6 +160,70 @@ def make_separation_pdf(path: Path, *, extra_content: bytes = b"",
 
     with path.open("wb") as handle:
         writer.write(handle)
+
+def make_split_source(path: Path, *, extra_content: bytes = b"") -> None:
+    """A single-page composite with DeviceN / Separation spaces (splitter input).
+
+    Mirrors ``make_separation_pdf`` but emits exactly one page so it is a valid
+    input to ``forge_separation_split.split_separation``. CSMain carries all
+    eight ORDER_ROWS inks as DeviceN components; each spot ink also has a named
+    Separation space. Content references a form and an image so the splitter must
+    rename both the XObject resources and the ``Do`` operators consistently.
+    """
+    writer = PdfWriter()
+    writer.add_blank_page(width=300, height=300)
+
+    spaces = {
+        "/CSProc": _devicen(["Cyan", "Magenta", "Yellow", "Black"]),
+        "/CSMain": _devicen([
+            "Black", "Cyan", "Magenta", "Yellow", "PANTONE Orange 021 C",
+            "PANTONE 265 C", "Dimensions and text", "WHITE", "SP GREEN",
+        ]),
+        "/CSOrange": _separation("PANTONE Orange 021 C"),
+        "/CS265": _separation("PANTONE 265 C"),
+        "/CSGreen": _separation("SP GREEN"),
+        "/CSWhite": _separation("WHITE"),
+    }
+
+    form = DecodedStreamObject()
+    form.set_data(b"q 1 0 0 1 0 0 cm Q\n" + extra_content)
+    form[NameObject("/Type")] = NameObject("/XObject")
+    form[NameObject("/Subtype")] = NameObject("/Form")
+    form[NameObject("/BBox")] = ArrayObject([
+        NumberObject(0), NumberObject(0), NumberObject(100), NumberObject(100)])
+    form[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/ColorSpace"): DictionaryObject({
+            NameObject("/CSForm"): _separation("WHITE"),
+        }),
+    })
+
+    image = DecodedStreamObject()
+    image.set_data(b"\x00" * 16)
+    image[NameObject("/Type")] = NameObject("/XObject")
+    image[NameObject("/Subtype")] = NameObject("/Image")
+    image[NameObject("/Width")] = NumberObject(2)
+    image[NameObject("/Height")] = NumberObject(2)
+    image[NameObject("/BitsPerComponent")] = NumberObject(8)
+    image[NameObject("/ColorSpace")] = NameObject("/CSMain")
+
+    content = DecodedStreamObject()
+    content.set_data(
+        b"q /CSOrange cs 0.2 scn 0 0 10 10 re f /Fm1 Do /Im1 Do Q\n" + extra_content)
+
+    page = writer.pages[0]
+    page[NameObject("/Contents")] = ArrayObject([writer._add_object(content)])
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/ColorSpace"): DictionaryObject(
+            {NameObject(k): v for k, v in spaces.items()}),
+        NameObject("/XObject"): DictionaryObject({
+            NameObject("/Fm1"): writer._add_object(form),
+            NameObject("/Im1"): writer._add_object(image),
+        }),
+    })
+
+    with path.open("wb") as handle:
+        writer.write(handle)
+
 
 def make_multi_page_output(source_pdf: Path, target: Path, *,
                            page_count: int | None = None,
@@ -456,6 +522,127 @@ class TestSeparationChecker(SeparationTestBase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("identical to the source", result.stdout)
         self.assertEqual(result.stderr, "")
+
+
+class TestSeparationSplit(unittest.TestCase):
+    """Regression tests for forge_separation_split.split_separation.
+
+    Covers the Adobe-critical correctness requirements: page 1 is the verbatim
+    composite, every ink page renames its XObject resources consistently with
+    the ``Do`` operators that reference them (no "XObject not found" errors),
+    and no DeviceN component degenerates to ``/None``.
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="forge-sep-split-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.source = self.tmp / "source.pdf"
+        self.output = self.tmp / "output.pdf"
+        self.report = self.tmp / "report.json"
+        self.spec_path = self.tmp / "spec.json"
+        make_split_source(self.source)
+        self._write_spec()
+        profiles = json.loads(PROFILES.read_text(encoding="utf-8"))
+        self.result = split_separation(
+            self.source, self.output, self._spec, profiles,
+            report_path=self.report)
+        self.pdf = PdfReader(self.output)
+
+    def _write_spec(self, **overrides):
+        spec = {
+            "pass_id": PASS_ID,
+            "action_code": "separation",
+            "action_label": "Separation",
+            "output_suffix": "_separation",
+            "result_state": "Converted",
+            "job": "KG2627060203",
+            "customer": "SHELL GRAPHICS Pvt. Ltd.",
+            "sales_order": "KG2627060203",
+            "source_filename": "artwork.pdf",
+            "source_sha256": check.stream_sha256(self.source),
+            "source_size": self.source.stat().st_size,
+            "separations": [dict(row) for row in ORDER_ROWS],
+            "generated_on": "2026-12-26 00:00:00",
+        }
+        spec.update(overrides)
+        self._spec = spec
+        self.spec_path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
+        return spec
+
+    def test_split_produces_one_page_per_ink_plus_composite(self):
+        self.assertTrue(self.result.ok, self.result.errors)
+        self.assertEqual(self.result.pages, 1 + len(ORDER_ROWS))
+        self.assertEqual(len(self.pdf.pages), 1 + len(ORDER_ROWS))
+        self.assertEqual(len(self.result.ink_pages), len(ORDER_ROWS))
+
+    def test_page1_is_the_verbatim_composite(self):
+        src = PdfReader(self.source)
+        src_cs = src.pages[0]["/Resources"]["/ColorSpace"]
+        out_cs = self.pdf.pages[0]["/Resources"]["/ColorSpace"]
+        # page 1 keeps the source's colour spaces unchanged
+        self.assertEqual(len(out_cs), len(src_cs))
+        self.assertEqual(set(str(k) for k in out_cs.keys()),
+                         set(str(k) for k in src_cs.keys()))
+        # page 1 keeps the same XObject count as the source
+        self.assertEqual(len(self.pdf.pages[0]["/Resources"]["/XObject"]),
+                         len(src.pages[0]["/Resources"]["/XObject"]))
+
+    def test_ink_page_do_names_all_resolve(self):
+        # Regression: every ``Do`` on an ink page must name an XObject that
+        # exists in that page's resources. The Adobe "X322_black not found"
+        # error came from renaming ``Do`` names without renaming the resource.
+        import re as _re
+        for page in self.pdf.pages[1:]:
+            data = b"".join(s.get_data() for s in page["/Contents"])
+            do = set(m.decode() for m in _re.findall(
+                rb"/([^\s/<>\[\]()]+)\s+Do\b", data))
+            xo = set(str(k).lstrip("/") for k in page["/Resources"]["/XObject"].keys())
+            missing = sorted(do - xo)
+            self.assertFalse(missing,
+                             f"ink page has Do references with no XObject: {missing[:5]}")
+
+    def test_no_devicen_component_is_none(self):
+        # No colour space may degrade a DeviceN component to /None.
+        for page in self.pdf.pages:
+            csd = page["/Resources"].get("/ColorSpace")
+            if not csd:
+                continue
+            for v in csd.values():
+                if isinstance(v, ArrayObject) and str(v[0]) == "/DeviceN":
+                    comps = [str(c) for c in v[1]]
+                    self.assertNotIn("/None", comps,
+                                     f"DeviceN space has a None component: {comps}")
+
+    def test_ink_pages_match_spec_in_cylinder_order(self):
+        keys = [row["ink_key"] for row in self.result.ink_pages]
+        expected = ["black", "pantoneorange021c", "spgreen", "pantone265c",
+                    "cyan", "magenta", "yellow", "white"]
+        self.assertEqual(keys, expected)
+
+    def test_split_rejects_multipage_source(self):
+        multi = self.tmp / "multi.pdf"
+        writer = PdfWriter()
+        writer.add_page(PdfReader(self.source).pages[0])
+        writer.add_blank_page(width=300, height=300)
+        with multi.open("wb") as fh:
+            writer.write(fh)
+        result = split_separation(
+            multi, self.tmp / "out.pdf", self._spec,
+            json.loads(PROFILES.read_text(encoding="utf-8")))
+        self.assertFalse(result.ok)
+        self.assertTrue(any("single-page" in e for e in result.errors),
+                        result.errors)
+
+    def test_split_unknown_ink_fails(self):
+        rows = [dict(row) for row in ORDER_ROWS]
+        rows.append({"cylinder": 9, "color": "P 999", "row": 9})
+        self._write_spec(separations=rows)
+        profiles = json.loads(PROFILES.read_text(encoding="utf-8"))
+        result = split_separation(
+            self.source, self.tmp / "out.pdf", self._spec, profiles)
+        self.assertFalse(result.ok)
+        self.assertTrue(any("P 999" in e and "ink_map" in e for e in result.errors),
+                        result.errors)
 
 
 class TestSeparationBuilders(unittest.TestCase):

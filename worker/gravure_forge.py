@@ -1104,10 +1104,53 @@ class ForgeProcessor:
             raise ErpError(exc.status, f"files and ERP rows are saved but Forge Pass {name} "
                                        f"could not be marked Done: {exc.message}") from exc
         p.update(update)
+        if action.code == "separation":
+            try:
+                self._record_separation_job_fields(
+                    cfg, name, action, job_name, primary)
+            except Exception as exc:
+                # The pass is already Done; never let recording the job fields
+                # undo or re-fail a completed separation.
+                log(f"  WARN  could not record separation job fields on {job_name}: {exc}")
         self._cleanup_staging(cfg, p)
         log(f"  DONE  {name} {job_name}: {action.label} -> {primary['final']} "
             f"({primary['size']} bytes, sha {primary['sha256'][:12]})")
         return "finished"
+
+    def _record_separation_job_fields(self, cfg, name, action, job_name, primary):
+        """Record the separation output and report paths on the Gravure Job.
+
+        separation_output_file is the persistent output path in the job
+        folder. separation_report_file is a copy of the station's validation
+        report, persisted next to the output so it outlives the cleaned-up
+        staging outbox. Both fields are read-only on the job and are only ever
+        written by the worker on a successful Separation pass.
+        """
+        output_path = str(primary["target"])
+        update = {"separation_output_file": output_path}
+        report_src = cfg.outbox / action.code / f"{name}.report.json"
+        if report_src.is_file():
+            report_target = primary["target"].parent / (
+                f"{primary['target'].stem}_report.json")
+            tmp = report_target.parent / (
+                f".{report_target.name}.{uuid.uuid4().hex[:8]}.part")
+            try:
+                with open(report_src, "rb") as src_fh, open(tmp, "wb") as out_fh:
+                    shutil.copyfileobj(src_fh, out_fh, 1024 * 1024)
+                    out_fh.flush()
+                    os.fsync(out_fh.fileno())
+                os.replace(tmp, report_target)
+                update["separation_report_file"] = str(report_target)
+            except OSError:
+                # The report is best-effort; the output path is the key field.
+                pass
+            finally:
+                try:
+                    if tmp.exists():
+                        tmp.unlink()
+                except OSError:
+                    pass
+        self.erp.update("Gravure Job", job_name, update)
 
     @staticmethod
     def _find_row(files: list, target: Path) -> dict | None:
