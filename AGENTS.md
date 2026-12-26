@@ -56,6 +56,37 @@ This overrides convenience everywhere: code, UI, reports, and chat answers.
 - Never delete or "tidy" anything on the NAS. Overwrite only rewrites the files
   the agent generates for that one Sales Order, after the operator confirms.
 
+## Prepress station — installed workflow tools (verified 2026-12-26)
+
+On `WIN-G7U86699CL0`, these Esko Automation Engine 22.11 components are
+installed and available when authoring workflows. Detailed paths and shortcuts
+are in `station/README.md` → "Installed station authoring tools".
+
+- Automation Engine server: `C:\Esko\bg_prog_fastserver_v222` (data:
+  `C:\Esko\bg_data_fastserver_v100`)
+- Automation Engine Client 22.11 (Pilot / Shuttle):
+  `C:\Esko\bg_prog_fastservercltnt_v222`
+- Automation Engine Agent 22.11:
+  `C:\Esko\bg_prog_fastserveragentnt_v222`
+- Editor Connection Tools 22.11:
+  `C:\Esko\bg_prog_fastserversyncernt_v222`
+- **ArtPro Action List Editor 22.11**:
+  `C:\Esko\bg_prog_fastserverapalent_v222\ArtProActionListEditor.app\Contents\Windows\ArtProActionListEditor.exe`
+- **PitStop Profile Editor 22.11**:
+  `C:\Esko\bg_prog_fastserverppent_v222\PitStopProfileEditor.app\Contents\Windows\PitStopProfileEditor.exe`
+- **RunList Editor 22.11**:
+  `C:\Esko\bg_prog_fastserverrlent_v222\RunListEditor.app\Contents\Windows\RunListEditor.exe`
+- **Script Runner 22.11**:
+  `C:\Esko\bg_prog_fastserverscrrunnt_v222` (`bin\egscrrun.exe`,
+  `bin\egscrrunw.exe`; Preferences shortcut launches
+  `classes\runscriptprefapp.jar`)
+- Enfocus PitStop Pro 26.11 (Acrobat plug-in) and Adobe Acrobat (64-bit)
+  26.003.22210
+
+Keep `C:\Esko\bg_prog_fastserver_v222\webapps\downloads` (the seven 22.11
+installers) intact for repair/reinstall. Installing these tools does not change
+the existing Forge Process or Forge Separation workflows.
+
 ## New machine / fresh clone
 
 - `NEW_MACHINE_SETUP.md` is the only procedure for bringing this project up on

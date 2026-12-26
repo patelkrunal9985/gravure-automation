@@ -32,6 +32,31 @@ documented in `../REDRAW_ASSIST.md` and built by
 `../scripts/redraw_assist.py`. Font candidates are never treated as confirmed
 and are never substituted silently.
 
+## Installed station authoring tools
+
+Verified on `WIN-G7U86699CL0` on 2026-12-26. These are installed for authoring
+and editing Automation Engine workflows, action lists, PitStop profiles, run
+lists and scripts. They supplement the programmatic workflow tools in `ae\`;
+they do not change the live Forge Process or Forge Separation flow.
+
+| Tool | Install root / launch target | Notes |
+|---|---|---|
+| Automation Engine 22.11 server | `C:\Esko\bg_prog_fastserver_v222` | Data: `C:\Esko\bg_data_fastserver_v100`. Registry version `22.2.0.201`. |
+| Automation Engine Client 22.11 | `C:\Esko\bg_prog_fastservercltnt_v222` | Pilot, Shuttle and Diagnostics shortcuts (`pilot2.jar`, `shuttle.jar`, `bgmmon.jar`). |
+| Automation Engine Agent 22.11 | `C:\Esko\bg_prog_fastserveragentnt_v222` | Agent preferences shortcut exists. |
+| Automation Engine Editor Connection Tools 22.11 | `C:\Esko\bg_prog_fastserversyncernt_v222\AutomationEngineSyncer.app\Contents\Windows\AutomationEngineSyncer.exe` | Start Menu shortcut. |
+| **Automation Engine ArtPro Action List Editor 22.11** | `C:\Esko\bg_prog_fastserverapalent_v222\ArtProActionListEditor.app\Contents\Windows\ArtProActionListEditor.exe` | Desktop + Start Menu shortcut. |
+| **Automation Engine PitStop Profile Editor 22.11** | `C:\Esko\bg_prog_fastserverppent_v222\PitStopProfileEditor.app\Contents\Windows\PitStopProfileEditor.exe` | Desktop + Start Menu shortcut. |
+| **Automation Engine RunList Editor 22.11** | `C:\Esko\bg_prog_fastserverrlent_v222\RunListEditor.app\Contents\Windows\RunListEditor.exe` | Desktop + Start Menu shortcut. |
+| **Automation Engine Script Runner 22.11** | `C:\Esko\bg_prog_fastserverscrrunnt_v222` | `bin\egscrrun.exe`, `bin\egscrrunw.exe`, `classes\runscriptserver.jar`; Preferences shortcut uses `classes\runscriptprefapp.jar`. |
+| Enfocus PitStop Pro 26.11 | `C:\Program Files\Adobe\Acrobat DC\Acrobat\plug_ins\Enfocus\` | Acrobat plug-in, installed 2026-12-22. |
+| Adobe Acrobat (64-bit) 26.003.22210 | `C:\Program Files\Adobe\Acrobat DC\` | Installed 2026-12-22. |
+
+The four web-app installers for ArtPro Action List Editor, PitStop Profile
+Editor, RunList Editor and Script Runner were installed from
+`C:\Esko\bg_prog_fastserver_v222\webapps\downloads` on 2026-12-26. Keep that
+folder and its seven 22.11 installers intact for repair/reinstall.
+
 ## Why there is a bridge
 
 The Automation Engine master services run as the `BGSYSTEM` service account.
