@@ -672,23 +672,41 @@ def _extract_image_channel(img_obj: Any, reader: PdfReader, writer: PdfWriter,
 # resources per ink
 # ---------------------------------------------------------------------------
 
-def _clone_resources_for_ink(resources: Any, reader: PdfReader, writer: PdfWriter,
-                             target: _InkTarget, image_map: dict[str, Any],
-                             form_map: dict[str, Any]) -> DictionaryObject:
-    """Build the resource dictionary for one ink page.
+def _source_cache_key(raw: Any, new_name: str) -> tuple[Any, ...]:
+    """Identity of a source XObject plus its local per-ink resource name."""
+    if isinstance(raw, IndirectObject):
+        return ("ref", getattr(raw, "idnum", None),
+                getattr(raw, "generation", 0), new_name)
+    return ("direct", id(raw), new_name)
 
-    The original /ColorSpace, /XObject, /Pattern, /ExtGState dicts are cloned
-    and extended with per-ink Separation spaces (for images) and per-ink
-    XObject references (images split to the target channel, forms rewritten
-    recursively). Vector content keeps the original spaces (components zeroed
-    except the target ink), so all original DeviceN / Separation spaces are
-    preserved.
+
+def _clone_resources_for_ink(resources: Any, reader: PdfReader, writer: PdfWriter,
+                             target: _InkTarget, image_map: dict[Any, Any],
+                             form_map: dict[Any, Any],
+                             parent_resources: Any = None) -> DictionaryObject:
+    """Build the resource dictionary for one ink page / form.
+
+    The original resources are cloned and extended with per-ink Separation
+    spaces (for images) and per-ink XObject references (images split to the
+    target channel, forms rewritten recursively). Vector content keeps the
+    original spaces (components zeroed except the target ink), so all original
+    DeviceN / Separation spaces are preserved.
     """
     res = _resolve(resources, reader)
     if not isinstance(res, DictionaryObject):
+        if parent_resources is not None and parent_resources is not resources:
+            return _clone_resources_for_ink(parent_resources, reader, writer,
+                                            target, image_map, form_map)
         res = DictionaryObject()
 
     new_res = DictionaryObject()
+
+    # --- every other resource category is cloned unchanged ---
+    for key in list(res.keys()):
+        sname = str(key)
+        if sname in ("/ColorSpace", "/XObject"):
+            continue
+        new_res[NameObject(sname)] = _to_writer(_raw(res, key), writer)
 
     # --- ColorSpace: clone originals, add a Separation space per target ink --
     orig_cs = _resolve(_raw(res, "/ColorSpace"), reader)
@@ -721,26 +739,26 @@ def _clone_resources_for_ink(resources: Any, reader: PdfReader, writer: PdfWrite
             xraw = _raw(orig_xo, xname)
             xobj = _resolve(xraw, reader)
             if not isinstance(xobj, DictionaryObject):
-                xo_new[NameObject(str(xname))] = _to_writer(xraw, writer)
+                new_name = str(xname) + "_" + target.key
+                xo_new[NameObject(new_name)] = _to_writer(xraw, writer)
                 continue
             subtype = _decode_name(_resolve(_raw(xobj, "/Subtype"), reader) or "")
-            if subtype == "/Image":
+            subtype = subtype.lstrip("/")
+            if subtype == "Image":
                 new_name, new_ref = _image_for_ink(xname, xraw, xobj, reader, writer,
                                                    target, image_map)
                 xo_new[NameObject(new_name)] = new_ref
-            elif subtype == "/Form":
+            elif subtype == "Form":
                 new_name, new_ref = _form_for_ink(xname, xraw, xobj, reader, writer,
-                                                  target, image_map, form_map)
+                                                  target, image_map, form_map,
+                                                  parent_resources=res)
                 xo_new[NameObject(new_name)] = new_ref
             else:
-                xo_new[NameObject(str(xname))] = _to_writer(xraw, writer)
+                # Content streams are rewritten to the per-ink name for every
+                # Do operator; keep the renamed resource for other subtypes.
+                new_name = str(xname) + "_" + target.key
+                xo_new[NameObject(new_name)] = _to_writer(xraw, writer)
     new_res[NameObject("/XObject")] = xo_new
-
-    # --- Pattern / ExtGState / Font / Properties: clone as-is ---
-    for key in ("/Pattern", "/ExtGState", "/Font", "/Properties"):
-        raw_value = _raw(res, key)
-        if raw_value is not None:
-            new_res[NameObject(key)] = _to_writer(raw_value, writer)
 
     return new_res
 
@@ -765,11 +783,12 @@ def _to_writer(value: Any, writer: PdfWriter) -> Any:
 # ---------------------------------------------------------------------------
 
 def _image_for_ink(name: str, raw: Any, img_obj: Any, reader: PdfReader, writer: PdfWriter,
-                   target: _InkTarget, image_map: dict[str, Any]) -> tuple[str, Any]:
+                   target: _InkTarget, image_map: dict[Any, Any]) -> tuple[str, Any]:
     """Return (new xobject name, writer ref) for one image on one ink page."""
     new_name = name + "_" + target.key
-    if new_name in image_map:
-        return image_map[new_name]
+    cache_key = _source_cache_key(raw, new_name)
+    if cache_key in image_map:
+        return image_map[cache_key]
 
     res_raw = _resolve(_raw(img_obj, "/Resources"), reader)
     space = _parse_space(_raw(img_obj, "/ColorSpace"),
@@ -804,28 +823,32 @@ def _image_for_ink(name: str, raw: Any, img_obj: Any, reader: PdfReader, writer:
     else:
         ref = _blank_image(writer, target.sep_space_name)
 
-    image_map[new_name] = (new_name, ref)
+    image_map[cache_key] = (new_name, ref)
     return new_name, ref
 
 
 def _form_for_ink(name: str, raw: Any, form_obj: Any, reader: PdfReader, writer: PdfWriter,
-                  target: _InkTarget, image_map: dict[str, Any],
-                  form_map: dict[str, Any]) -> tuple[str, Any]:
+                  target: _InkTarget, image_map: dict[Any, Any],
+                  form_map: dict[Any, Any],
+                  parent_resources: Any = None) -> tuple[str, Any]:
     """Return (new xobject name, writer ref) for one form on one ink page."""
     new_name = name + "_" + target.key
-    if new_name in form_map:
-        return form_map[new_name]
+    cache_key = _source_cache_key(raw, new_name)
+    if cache_key in form_map:
+        return form_map[cache_key]
 
     own_raw = _raw(form_obj, "/Resources")
     own = _resolve(own_raw, reader)
     form_resources = own if isinstance(own, DictionaryObject) else None
+    inherited = parent_resources if form_resources is None else None
+    effective_resources = form_resources if form_resources is not None else inherited
 
     data = _read_decoded(form_obj, f"form {name}")
-    new_data = _rewrite_stream_for_ink(data, form_resources, reader, writer, target,
+    new_data = _rewrite_stream_for_ink(data, effective_resources, reader, writer, target,
                                        image_map, form_map)
 
     new_form = EncodedStreamObject()
-    new_form._data = new_data
+    new_form._data = _zlib.compress(new_data, 6)
     for skey in list(form_obj.keys()):
         sname = str(skey)
         if sname in ("/Length", "/Filter", "/DecodeParms", "/Resources"):
@@ -833,9 +856,10 @@ def _form_for_ink(name: str, raw: Any, form_obj: Any, reader: PdfReader, writer:
         new_form[NameObject(sname)] = _to_writer(_raw(form_obj, skey), writer)
     new_form[NameObject("/Filter")] = NameObject("/FlateDecode")
     new_form[NameObject("/Resources")] = _clone_resources_for_ink(
-        form_resources, reader, writer, target, image_map, form_map)
+        effective_resources, reader, writer, target, image_map, form_map,
+        parent_resources=parent_resources)
     ref = writer._add_object(new_form)
-    form_map[new_name] = (new_name, ref)
+    form_map[cache_key] = (new_name, ref)
     return new_name, ref
 
 
