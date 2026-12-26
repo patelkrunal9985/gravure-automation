@@ -879,13 +879,12 @@ def _form_for_ink(name: str, raw: Any, form_obj: Any, reader: PdfReader, writer:
                                        image_map, form_map)
 
     new_form = EncodedStreamObject()
-    new_form._data = _zlib.compress(new_data, 6)
+    new_form._data = new_data
     for skey in list(form_obj.keys()):
         sname = str(skey)
         if sname in ("/Length", "/Filter", "/DecodeParms", "/Resources"):
             continue
         new_form[NameObject(sname)] = _to_writer(_raw(form_obj, skey), writer)
-    new_form[NameObject("/Filter")] = NameObject("/FlateDecode")
     new_form[NameObject("/Resources")] = _clone_resources_for_ink(
         effective_resources, reader, writer, target, image_map, form_map,
         parent_resources=parent_resources)
@@ -1131,8 +1130,7 @@ def split_separation(input_path: Path, output_path: Path, spec: dict[str, Any],
                 data, _resolve(_raw(stream, "/Resources"), reader) or resources_raw,
                 reader, writer, target, image_map, form_map)
             new_stream = EncodedStreamObject()
-            new_stream._data = _zlib.compress(new_data, 6)
-            new_stream[NameObject("/Filter")] = NameObject("/FlateDecode")
+            new_stream._data = new_data
             new_stream[NameObject("/Length")] = NumberObject(len(new_stream._data))
             new_contents.append(writer._add_object(new_stream))
         new_page[NameObject("/Contents")] = new_contents
