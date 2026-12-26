@@ -719,8 +719,8 @@ def _clone_resources_for_ink(resources: Any, reader: PdfReader, writer: PdfWrite
         NameObject("/FunctionType"): NumberObject(2),
         NameObject("/Domain"): ArrayObject([NumberObject(0), NumberObject(1)]),
         NameObject("/C0"): ArrayObject([NumberObject(0)] * 4),
-        NameObject("/C1"): ArrayObject([NumberObject(v) for v in
-                                        (0.0, 0.0, 0.0, 0.0)]),
+        NameObject("/C1"): ArrayObject([NumberObject(0), NumberObject(0),
+                                        NumberObject(0), NumberObject(1)]),
         NameObject("/N"): NumberObject(1),
     })
     func_ref = writer._add_object(func)
@@ -1029,6 +1029,17 @@ def split_separation(input_path: Path, output_path: Path, spec: dict[str, Any],
         errors.append("the source page has no usable MediaBox")
         return _finish(errors, warnings, 0, 0, "", report_path)
 
+    # Capture the source page's verbatim ColorSpace before any ink-page
+    # processing.  PdfWriter(clone_from=reader) can share/cloned colour-space
+    # objects between pages, which would otherwise pollute page 1 with extra
+    # DeviceN spaces (including /None components) from the per-ink pages.
+    _src_resources_raw = _raw(src_page, "/Resources")
+    _src_resources = _resolve(_src_resources_raw, reader) if _src_resources_raw else None
+    _src_cs = (
+        _resolve(_raw(_src_resources, "/ColorSpace"), reader)
+        if isinstance(_src_resources, DictionaryObject) else None
+    )
+
     # The reader/file handle must stay open for the whole build because pypdf
     # clones objects lazily and seeks back into the source file on demand.
     writer = PdfWriter(clone_from=reader)
@@ -1119,6 +1130,15 @@ def split_separation(input_path: Path, output_path: Path, spec: dict[str, Any],
         })
 
     if not errors:
+        # Restore page 1 ColorSpace to the verbatim source before writing.
+        # This protects against object-sharing leaks from per-ink page
+        # processing (extra DeviceN spaces with /None components).
+        _out_res_raw = _raw(out_page, "/Resources")
+        if _out_res_raw is not None:
+            _out_res = _resolve(_out_res_raw, writer)
+            if isinstance(_out_res, DictionaryObject) and _src_cs is not None:
+                _out_res[NameObject("/ColorSpace")] = _to_writer(_src_cs, writer)
+
         output_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = output_path.with_name(output_path.name + ".tmp")
         with tmp.open("wb") as out_handle:
