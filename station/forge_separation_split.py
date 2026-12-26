@@ -687,7 +687,7 @@ def _cleanup_color_space(cs: Any, writer: PdfWriter) -> Any:
     colour spaces whose component list contains ``/None``. ``/None`` is not a
     valid DeviceN component colour space and causes Adobe to reject the file.
     Replace ``/None`` with ``/DeviceGray`` so the space stays valid while
-    keeping the same component count.
+    keeping all colour spaces referenced by content intact.
     """
     if not isinstance(cs, DictionaryObject):
         return cs
