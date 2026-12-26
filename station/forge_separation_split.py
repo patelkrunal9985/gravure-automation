@@ -687,7 +687,7 @@ def _cleanup_color_space(cs: Any, writer: PdfWriter) -> Any:
     colour spaces whose component list contains ``/None``. ``/None`` is not a
     valid DeviceN component colour space and causes Adobe to reject the file.
     Replace ``/None`` with ``/DeviceGray`` so the space stays valid while
-    keeping the same component count.
+    keeping all colour spaces referenced by content intact.
     """
     if not isinstance(cs, DictionaryObject):
         return cs
@@ -1060,23 +1060,12 @@ def split_separation(input_path: Path, output_path: Path, spec: dict[str, Any],
         errors.append("the source page has no usable MediaBox")
         return _finish(errors, warnings, 0, 0, "", report_path)
 
-    # Capture the source page's verbatim ColorSpace before any ink-page
-    # processing.  PdfWriter(clone_from=reader) can share/cloned colour-space
-    # objects between pages, which would otherwise pollute page 1 with extra
-    # DeviceN spaces (including /None components) from the per-ink pages.
-    _src_resources_raw = _raw(src_page, "/Resources")
-    _src_resources = _resolve(_src_resources_raw, reader) if _src_resources_raw else None
-    _src_cs = (
-        _resolve(_raw(_src_resources, "/ColorSpace"), reader)
-        if isinstance(_src_resources, DictionaryObject) else None
-    )
-
     # The reader/file handle must stay open for the whole build because pypdf
     # clones objects lazily and seeks back into the source file on demand.
     writer = PdfWriter(clone_from=reader)
-    # page 1: the full-colour composite, unchanged.  clone_from already created
-    # writer.pages[0] as a copy of the source page; reset its boxes to the
-    # source media values and re-point contents/resources at verbatim copies.
+    # page 1: the full-colour composite as produced by PitStop.  Keep it as-is
+    # (PitStop already appended the full artwork), just clean up invalid
+    # /None DeviceN components that would make Adobe reject the file.
     out_page = writer.pages[0]
     out_page.mediabox = RectangleObject((float(media[0]), float(media[1]),
                                          float(media[2]), float(media[3])))
@@ -1161,15 +1150,17 @@ def split_separation(input_path: Path, output_path: Path, spec: dict[str, Any],
         })
 
     if not errors:
-        # Restore page 1 ColorSpace to the verbatim source before writing.
-        # This protects against object-sharing leaks from per-ink page
-        # processing (extra DeviceN spaces with /None components).
+        # Clean page 1 ColorSpace: replace invalid /None DeviceN components
+        # with /DeviceGray.  Page 1 is kept as PitStop produced it (full
+        # artwork); we don't try to restore it from the original source.
         _out_res_raw = _raw(out_page, "/Resources")
         if _out_res_raw is not None:
             _out_res = _resolve(_out_res_raw, writer)
-            if isinstance(_out_res, DictionaryObject) and _src_cs is not None:
-                _out_res[NameObject("/ColorSpace")] = _cleanup_color_space(
-                    _src_cs, writer)
+            if isinstance(_out_res, DictionaryObject):
+                _out_cs = _resolve(_raw(_out_res, "/ColorSpace"), writer)
+                if isinstance(_out_cs, DictionaryObject):
+                    _out_res[NameObject("/ColorSpace")] = _cleanup_color_space(
+                        _out_cs, writer)
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = output_path.with_name(output_path.name + ".tmp")
