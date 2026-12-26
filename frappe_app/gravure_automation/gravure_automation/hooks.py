@@ -7,6 +7,6 @@ app_license = "MIT"
 
 after_install = "gravure_automation.install.after_install"
 
-# Fixtures (roles, workflow) are added in phase 1b, once the DocTypes have
-# migrated cleanly on the target site.
+# Masters, workflow, settings and client scripts are seeded idempotently by
+# gravure_automation/install.py from data/setup.json.
 fixtures = []

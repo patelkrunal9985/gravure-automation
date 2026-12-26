@@ -1,0 +1,96 @@
+{
+  "doctype": "DocType",
+  "name": "Gravure Stage",
+  "module": "Gravure Automation",
+  "custom": 0,
+  "istable": 1,
+  "issingle": 0,
+  "is_submittable": 0,
+  "editable_grid": 1,
+  "engine": "InnoDB",
+  "allow_rename": 1,
+  "show_title_field_in_link": 0,
+  "track_changes": 0,
+  "allow_bulk_edit": 1,
+  "quick_entry": 0,
+  "sort_field": "modified",
+  "sort_order": "ASC",
+  "actions": [],
+  "links": [],
+  "states": [],
+  "creation": "2026-12-14 09:31:03.974549",
+  "modified": "2026-12-14 09:31:03.974549",
+  "field_order": [
+    "stage",
+    "mode",
+    "owner_role",
+    "tool",
+    "tool_version",
+    "state",
+    "started",
+    "finished",
+    "log"
+  ],
+  "fields": [
+    {
+      "fieldname": "stage",
+      "fieldtype": "Data",
+      "label": "Stage",
+      "reqd": 1,
+      "in_list_view": 1,
+      "columns": 3
+    },
+    {
+      "fieldname": "mode",
+      "fieldtype": "Select",
+      "label": "Mode",
+      "options": "AUTO\nMANUAL",
+      "default": "AUTO",
+      "in_list_view": 1,
+      "columns": 1
+    },
+    {
+      "fieldname": "owner_role",
+      "fieldtype": "Data",
+      "label": "Owner role",
+      "columns": 2
+    },
+    {
+      "fieldname": "tool",
+      "fieldtype": "Data",
+      "label": "Tool",
+      "in_list_view": 1,
+      "columns": 2
+    },
+    {
+      "fieldname": "tool_version",
+      "fieldtype": "Data",
+      "label": "Tool version"
+    },
+    {
+      "fieldname": "state",
+      "fieldtype": "Select",
+      "label": "State",
+      "options": "\nPENDING\nRUNNING\nDONE\nBLOCKED\nFAILED\nSKIPPED",
+      "default": "PENDING",
+      "in_list_view": 1,
+      "columns": 1
+    },
+    {
+      "fieldname": "started",
+      "fieldtype": "Datetime",
+      "label": "Started"
+    },
+    {
+      "fieldname": "finished",
+      "fieldtype": "Datetime",
+      "label": "Finished"
+    },
+    {
+      "fieldname": "log",
+      "fieldtype": "Small Text",
+      "label": "Log"
+    }
+  ],
+  "permissions": []
+}

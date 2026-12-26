@@ -1,0 +1,75 @@
+{
+  "doctype": "DocType",
+  "name": "Gravure Param",
+  "module": "Gravure Automation",
+  "custom": 0,
+  "istable": 1,
+  "issingle": 0,
+  "is_submittable": 0,
+  "editable_grid": 1,
+  "engine": "InnoDB",
+  "allow_rename": 1,
+  "show_title_field_in_link": 0,
+  "track_changes": 0,
+  "allow_bulk_edit": 1,
+  "quick_entry": 0,
+  "sort_field": "modified",
+  "sort_order": "ASC",
+  "actions": [],
+  "links": [],
+  "states": [],
+  "creation": "2026-12-14 09:31:00.869443",
+  "modified": "2026-12-14 09:31:00.869443",
+  "field_order": [
+    "parameter",
+    "erp_field",
+    "value",
+    "source",
+    "rule_id"
+  ],
+  "fields": [
+    {
+      "fieldname": "parameter",
+      "fieldtype": "Data",
+      "label": "Parameter",
+      "reqd": 1,
+      "in_list_view": 1,
+      "columns": 3,
+      "description": "Name of the value, e.g. cylinder_diameter"
+    },
+    {
+      "fieldname": "erp_field",
+      "fieldtype": "Data",
+      "label": "ERP field",
+      "in_list_view": 1,
+      "columns": 3,
+      "description": "The Sales Order field the value was read from, when source is SOURCE"
+    },
+    {
+      "fieldname": "value",
+      "fieldtype": "Data",
+      "label": "Value",
+      "in_list_view": 1,
+      "columns": 2
+    },
+    {
+      "fieldname": "source",
+      "fieldtype": "Select",
+      "label": "Source",
+      "options": "\nSOURCE\nDERIVED\nUNKNOWN",
+      "reqd": 1,
+      "default": "UNKNOWN",
+      "in_list_view": 1,
+      "columns": 2,
+      "description": "SOURCE = copied from an ERP field. DERIVED = computed by a rule (rule id required). UNKNOWN = no verified source, blocks the job."
+    },
+    {
+      "fieldname": "rule_id",
+      "fieldtype": "Data",
+      "label": "Rule ID",
+      "columns": 2,
+      "description": "Required when Source is DERIVED"
+    }
+  ],
+  "permissions": []
+}

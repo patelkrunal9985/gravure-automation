@@ -1,0 +1,424 @@
+{
+  "roles": [
+    {
+      "role_name": "Gravure CS",
+      "desk_access": 1,
+      "disabled": 0,
+      "two_factor_auth": 0
+    },
+    {
+      "role_name": "Gravure Engraving",
+      "desk_access": 1,
+      "disabled": 0,
+      "two_factor_auth": 0
+    },
+    {
+      "role_name": "Gravure Imaging",
+      "desk_access": 1,
+      "disabled": 0,
+      "two_factor_auth": 0
+    },
+    {
+      "role_name": "Gravure Intake",
+      "desk_access": 1,
+      "disabled": 0,
+      "two_factor_auth": 0
+    },
+    {
+      "role_name": "Gravure Prepress",
+      "desk_access": 1,
+      "disabled": 0,
+      "two_factor_auth": 0
+    },
+    {
+      "role_name": "Gravure QC",
+      "desk_access": 1,
+      "disabled": 0,
+      "two_factor_auth": 0
+    },
+    {
+      "role_name": "Gravure Viewer",
+      "desk_access": 1,
+      "disabled": 0,
+      "two_factor_auth": 0
+    },
+    {
+      "role_name": "Gravure Worker",
+      "desk_access": 1,
+      "disabled": 0,
+      "two_factor_auth": 0
+    }
+  ],
+  "workflow_states": [
+    {
+      "name": "Approved",
+      "style": "Success"
+    },
+    {
+      "name": "Awaiting Customer",
+      "style": "Warning"
+    },
+    {
+      "name": "Converted",
+      "style": "Info"
+    },
+    {
+      "name": "Delivered",
+      "style": "Success"
+    },
+    {
+      "name": "Draft",
+      "style": "Inverse"
+    },
+    {
+      "name": "Files Received",
+      "style": "Info"
+    },
+    {
+      "name": "Folders Created",
+      "style": "Info"
+    },
+    {
+      "name": "Hold",
+      "style": "Danger"
+    },
+    {
+      "name": "Imposed",
+      "style": "Success"
+    },
+    {
+      "name": "Internal QC",
+      "style": "Warning"
+    },
+    {
+      "name": "Prepress",
+      "style": "Primary"
+    },
+    {
+      "name": "Ready to Engrave",
+      "style": "Success"
+    }
+  ],
+  "workflow_actions": [
+    {
+      "name": "Convert to PDF"
+    },
+    {
+      "name": "Create Folders"
+    },
+    {
+      "name": "Customer Approved"
+    },
+    {
+      "name": "Customer Change Request"
+    },
+    {
+      "name": "Fail QC"
+    },
+    {
+      "name": "Impose"
+    },
+    {
+      "name": "Mark Delivered"
+    },
+    {
+      "name": "Pass QC"
+    },
+    {
+      "name": "Put on Hold"
+    },
+    {
+      "name": "Receive Artwork"
+    },
+    {
+      "name": "Resume Prepress"
+    },
+    {
+      "name": "Run Prepress"
+    },
+    {
+      "name": "Send to Internal QC"
+    },
+    {
+      "name": "Submit to Navigator"
+    }
+  ],
+  "workflow": {
+    "name": "Gravure Prepress",
+    "document_type": "Gravure Job",
+    "workflow_state_field": "workflow_state",
+    "is_active": 1,
+    "override_status": 0,
+    "send_email_alert": 0,
+    "enable_action_confirmation": 0,
+    "states": [
+      {
+        "state": "Draft",
+        "doc_status": "0",
+        "allow_edit": "Gravure Intake",
+        "send_email": 1
+      },
+      {
+        "state": "Folders Created",
+        "doc_status": "0",
+        "allow_edit": "Gravure Worker",
+        "send_email": 1
+      },
+      {
+        "state": "Files Received",
+        "doc_status": "0",
+        "allow_edit": "Gravure Intake",
+        "send_email": 1
+      },
+      {
+        "state": "Converted",
+        "doc_status": "0",
+        "allow_edit": "Gravure Prepress",
+        "send_email": 1
+      },
+      {
+        "state": "Prepress",
+        "doc_status": "0",
+        "allow_edit": "Gravure Prepress",
+        "send_email": 1
+      },
+      {
+        "state": "Internal QC",
+        "doc_status": "0",
+        "allow_edit": "Gravure QC",
+        "send_email": 1
+      },
+      {
+        "state": "Awaiting Customer",
+        "doc_status": "0",
+        "allow_edit": "Gravure CS",
+        "send_email": 1
+      },
+      {
+        "state": "Approved",
+        "doc_status": "0",
+        "allow_edit": "Gravure CS",
+        "send_email": 1
+      },
+      {
+        "state": "Imposed",
+        "doc_status": "0",
+        "allow_edit": "Gravure Prepress",
+        "send_email": 1
+      },
+      {
+        "state": "Ready to Engrave",
+        "doc_status": "0",
+        "allow_edit": "Gravure Prepress",
+        "send_email": 1
+      },
+      {
+        "state": "Delivered",
+        "doc_status": "0",
+        "allow_edit": "Gravure Viewer",
+        "send_email": 1
+      },
+      {
+        "state": "Hold",
+        "doc_status": "0",
+        "allow_edit": "Gravure CS",
+        "send_email": 1
+      }
+    ],
+    "transitions": [
+      {
+        "state": "Draft",
+        "action": "Create Folders",
+        "next_state": "Folders Created",
+        "allowed": "Gravure Intake",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0,
+        "condition": "doc.job_folder not in (None, \"\")"
+      },
+      {
+        "state": "Folders Created",
+        "action": "Receive Artwork",
+        "next_state": "Files Received",
+        "allowed": "Gravure Intake",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      },
+      {
+        "state": "Files Received",
+        "action": "Convert to PDF",
+        "next_state": "Converted",
+        "allowed": "Gravure Prepress",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      },
+      {
+        "state": "Converted",
+        "action": "Run Prepress",
+        "next_state": "Prepress",
+        "allowed": "Gravure Prepress",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      },
+      {
+        "state": "Prepress",
+        "action": "Send to Internal QC",
+        "next_state": "Internal QC",
+        "allowed": "Gravure Prepress",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      },
+      {
+        "state": "Internal QC",
+        "action": "Pass QC",
+        "next_state": "Awaiting Customer",
+        "allowed": "Gravure QC",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      },
+      {
+        "state": "Internal QC",
+        "action": "Fail QC",
+        "next_state": "Prepress",
+        "allowed": "Gravure QC",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      },
+      {
+        "state": "Awaiting Customer",
+        "action": "Customer Approved",
+        "next_state": "Approved",
+        "allowed": "Gravure CS",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      },
+      {
+        "state": "Awaiting Customer",
+        "action": "Customer Change Request",
+        "next_state": "Prepress",
+        "allowed": "Gravure CS",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      },
+      {
+        "state": "Approved",
+        "action": "Impose",
+        "next_state": "Imposed",
+        "allowed": "Gravure Prepress",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      },
+      {
+        "state": "Imposed",
+        "action": "Submit to Navigator",
+        "next_state": "Ready to Engrave",
+        "allowed": "Gravure Prepress",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      },
+      {
+        "state": "Ready to Engrave",
+        "action": "Mark Delivered",
+        "next_state": "Delivered",
+        "allowed": "Gravure CS",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      },
+      {
+        "state": "Files Received",
+        "action": "Put on Hold",
+        "next_state": "Hold",
+        "allowed": "Gravure CS",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      },
+      {
+        "state": "Prepress",
+        "action": "Put on Hold",
+        "next_state": "Hold",
+        "allowed": "Gravure CS",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      },
+      {
+        "state": "Awaiting Customer",
+        "action": "Put on Hold",
+        "next_state": "Hold",
+        "allowed": "Gravure CS",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      },
+      {
+        "state": "Hold",
+        "action": "Resume Prepress",
+        "next_state": "Prepress",
+        "allowed": "Gravure Prepress",
+        "allow_self_approval": 1,
+        "send_email_to_creator": 0
+      }
+    ]
+  },
+  "settings": {
+    "allowed_root_name": "KGAUTOMATION",
+    "erp_url": "https://krunal.kreativgravures.com",
+    "file_upload_enabled": 1,
+    "forge_enabled": 1,
+    "forge_inbox": "/share/FORGE_STAGING/inbox",
+    "forge_max_parallel": 1,
+    "forge_outbox": "/share/FORGE_STAGING/outbox",
+    "forge_poll_seconds": 5,
+    "forge_stable_seconds": 10,
+    "forge_station": "AE-MASTER-01",
+    "forge_timeout_minutes": 20,
+    "nas_root": "/share/KGAUTOMATION",
+    "nas_smb_root": "\\\\KREATIV\\KGAUTOMATION",
+    "navigator_enabled": 0,
+    "rules_verified": 0,
+    "scan_interval_seconds": 15,
+    "scan_nas_enabled": 1,
+    "worker_enabled": 1,
+    "worker_host": "KREATIV",
+    "worker_poll_seconds": 15,
+    "worker_version": "1.7",
+    "forge_actions": [
+      {
+        "code": "process",
+        "label": "Process",
+        "engine_workflow": "AE Workflow",
+        "output_suffix": "_processed",
+        "result_state": "Converted",
+        "active": 1
+      },
+      {
+        "code": "separation",
+        "label": "Separation",
+        "engine_workflow": "swft/FORGE Separation",
+        "output_suffix": "_separation",
+        "result_state": "Converted",
+        "active": 1
+      }
+    ]
+  },
+  "client_scripts": [
+    {
+      "name": "Gravure Job Artwork Upload",
+      "dt": "Gravure Job",
+      "view": "Form",
+      "enabled": 1,
+      "file": "client_scripts/gravure_job_artwork_upload.js"
+    },
+    {
+      "name": "Gravure Job Auto Refresh",
+      "dt": "Gravure Job",
+      "view": "Form",
+      "enabled": 1,
+      "file": "client_scripts/gravure_job_auto_refresh.js"
+    },
+    {
+      "name": "Gravure Job Files Tables",
+      "dt": "Gravure Job",
+      "view": "Form",
+      "enabled": 1,
+      "file": "client_scripts/gravure_job_files_tables.js"
+    }
+  ]
+}

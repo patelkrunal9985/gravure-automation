@@ -1,0 +1,141 @@
+{
+  "doctype": "DocType",
+  "name": "Gravure File",
+  "module": "Gravure Automation",
+  "custom": 0,
+  "istable": 1,
+  "issingle": 0,
+  "is_submittable": 0,
+  "editable_grid": 1,
+  "engine": "InnoDB",
+  "allow_rename": 1,
+  "show_title_field_in_link": 0,
+  "track_changes": 0,
+  "allow_bulk_edit": 1,
+  "quick_entry": 0,
+  "sort_field": "modified",
+  "sort_order": "ASC",
+  "actions": [],
+  "links": [],
+  "states": [],
+  "creation": "2026-12-14 09:31:02.477503",
+  "modified": "2026-12-25 22:17:43.087535",
+  "field_order": [
+    "filename",
+    "role",
+    "state",
+    "size",
+    "sha256",
+    "full_path",
+    "version",
+    "subfolder",
+    "uploaded_by",
+    "uploaded_on",
+    "erp_file",
+    "attempts",
+    "error",
+    "note"
+  ],
+  "fields": [
+    {
+      "fieldname": "filename",
+      "fieldtype": "Data",
+      "label": "File name",
+      "reqd": 1,
+      "in_list_view": 1,
+      "columns": 4
+    },
+    {
+      "fieldname": "role",
+      "fieldtype": "Select",
+      "label": "Role",
+      "options": "Customer\nKreativ\nJPG\nArtpro JPG\nNavigator",
+      "in_list_view": 1,
+      "columns": 2
+    },
+    {
+      "fieldname": "state",
+      "fieldtype": "Select",
+      "label": "State",
+      "options": "Pending\nReceived\nConverted\nGenerated\nManual\nSuperseded\nMissing\nFailed",
+      "in_list_view": 1,
+      "columns": 2
+    },
+    {
+      "fieldname": "size",
+      "fieldtype": "Data",
+      "label": "Size"
+    },
+    {
+      "fieldname": "sha256",
+      "fieldtype": "Data",
+      "label": "SHA-256",
+      "description": "Mandatory in practice: it is the only proof of which exact file went to the customer."
+    },
+    {
+      "fieldname": "full_path",
+      "fieldtype": "Data",
+      "label": "Full path",
+      "length": 300
+    },
+    {
+      "fieldname": "version",
+      "fieldtype": "Int",
+      "label": "Version",
+      "default": "1"
+    },
+    {
+      "fieldname": "subfolder",
+      "fieldtype": "Data",
+      "label": "Sub-folder",
+      "read_only": 1,
+      "in_list_view": 1,
+      "description": "Derived from Role. Never typed."
+    },
+    {
+      "fieldname": "uploaded_by",
+      "fieldtype": "Data",
+      "label": "Uploaded by",
+      "read_only": 1,
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "uploaded_on",
+      "fieldtype": "Datetime",
+      "label": "Uploaded on",
+      "read_only": 1
+    },
+    {
+      "fieldname": "erp_file",
+      "fieldtype": "Data",
+      "label": "ERP File id",
+      "read_only": 1,
+      "hidden": 1,
+      "description": "File docname the worker downloads. Cleared once the NAS copy is verified and the ERP copy is deleted."
+    },
+    {
+      "fieldname": "attempts",
+      "fieldtype": "Int",
+      "label": "Attempts",
+      "read_only": 1,
+      "hidden": 1,
+      "default": "0",
+      "description": "Worker attempt count. Stops retrying at 3."
+    },
+    {
+      "fieldname": "error",
+      "fieldtype": "Small Text",
+      "label": "Error",
+      "read_only": 1,
+      "description": "Exactly what went wrong. Empty means nothing went wrong."
+    },
+    {
+      "fieldname": "note",
+      "fieldtype": "Data",
+      "label": "Note",
+      "read_only": 1,
+      "length": 300
+    }
+  ],
+  "permissions": []
+}

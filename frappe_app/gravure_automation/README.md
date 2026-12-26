@@ -1,67 +1,75 @@
 # gravure_automation
 
-Frappe / ERPNext app for gravure job intake, NAS folder automation and prepress
-orchestration.
+Frappe / ERPNext app for gravure job intake, NAS folder automation, Forge
+process/separation passes and prepress workflow.
 
-**Status: phase 1a — DocTypes only.** No worker, no AE integration. The action
-buttons record a `PENDING` stage row and say so; they do not report work that has
-not happened.
+This app package is generated from the verified live ERP setup. Installing it
+on a new site creates the complete Gravure/Forge configuration. It does **not**
+copy production business records.
 
-## What is in here
+## What installs
 
-| DocType | Type | Purpose |
-|---|---|---|
-| `Gravure Job` | main | One document per Sales Order. Autonamed by `so_number`. |
-| `Gravure Job Param` | child | Provenance: parameter → source → rule id |
-| `Gravure Job File` | child | Files with role, size and SHA-256 |
-| `Gravure Job Stage` | child | Stage, mode (AUTO/MANUAL), owner, tool, state |
-| `Gravure Settings` | single | NAS root, AE paths, shop rules, verified flag |
+| Object | What is created |
+|---|---|
+| DocTypes | `Gravure Job` (76 fields incl. hidden `workflow_state`), `Gravure File`, `Gravure Param`, `Gravure Stage`, `Gravure Settings`, `Forge Pass`, `Forge Action` |
+| Roles | `Gravure Intake`, `Gravure Prepress`, `Gravure Imaging`, `Gravure QC`, `Gravure CS`, `Gravure Engraving`, `Gravure Worker`, `Gravure Viewer` |
+| Workflow | `Gravure Prepress` on `Gravure Job` — 12 states, 16 transitions, `Create Folders` guarded by `doc.job_folder not in (None, "")` |
+| Workflow masters | 12 `Workflow State` records and 14 `Workflow Action Master` records |
+| Settings | `Gravure Settings` seeded with the live values: NAS root/SMB root, ERP URL, upload/scan/worker/Navigator/Forge settings, and both `Forge Action` rows (`process` and `separation`) |
+| Client Scripts | `Gravure Job Artwork Upload`, `Gravure Job Files Tables`, `Gravure Job Auto Refresh` (exact live scripts) |
+| Controllers | `GravureSettings` root-name guard and the `GravureJob` separation server methods (`pass_separation`, `reject_separation`, `get_separation_report`, `get_output_folder_path`, `queue_stage`) |
 
-## The one rule that matters
+Not seeded on purpose:
 
-`Gravure Job.before_submit()` throws when any required parameter has no verified
-source. It does not apply a default. A draft stays saveable so the job is visibly
-blocked rather than silently completed.
+- `Gravure Job` and `Forge Pass` records — those are site-specific Sales Order
+  transactions.
+- User accounts and role assignments — users differ per site.
+- Worker heartbeat fields (`worker_last_seen`, `worker_last_error`) — they stay
+  empty until a worker actually connects to the new site.
 
-Sources are `SOURCE`, `DERIVED` (must carry a rule id) or `UNKNOWN`.
-`UNKNOWN` never passes.
+`Gravure Settings.allowed_root_name` must stay `KGAUTOMATION`; the controller
+refuses any other root.
 
-## Install on the target site
+## Install on a new site
 
-Copy this folder to the bench, then:
+Copy the app folder to the bench server, then:
 
 ```bash
-# 1. register the app
-bench get-app /path/to/gravure_automation
-
-# 2. install on the site
-bench --site krunal.kreativgravures.com install-app gravure_automation
-
-# 3. sync schema
-bench --site krunal.kreativgravures.com migrate
-
-# 4. restart
+bench get-app /path/to/frappe_app/gravure_automation
+bench --site <site-name> install-app gravure_automation
+bench --site <site-name> migrate
 bench restart
 ```
 
-`after_install` creates the eight `Gravure *` roles. DocType permissions already
-reference them.
-
-If `bench get-app` refuses a local path, push the folder to a git repo and use
+If `bench get-app` expects a git URL, push `frappe_app/gravure_automation` as
+its own repo (or clone/copy that folder into `apps/` on the bench) and use
 `bench get-app <repo-url>`.
 
-## Verify it worked
+`after_install` is idempotent: it creates anything missing and never overwrites
+existing roles, workflow, settings or Client Scripts.
 
-1. `/app/gravure-job` — list view opens
-2. Create a job, leave **Screen ruling** empty → save is allowed, submit is not
-3. Fill a value but no provenance row → submit refused: *"has a value but no
-   provenance row"*
-4. Set the row to `DERIVED` with no rule id → refused
-5. Set `SOURCE` → submit proceeds
+## Verify after install
 
-## Known gaps (phase 1b onward)
+1. Role List contains all eight `Gravure *` roles.
+2. Workflow list shows `Gravure Prepress` active on `Gravure Job` with 12 states
+   and 16 transitions.
+3. Open **Gravure Settings**: NAS root `/share/KGAUTOMATION`, allowed root
+   `KGAUTOMATION`, SMB root `\\KREATIV\KGAUTOMATION`, ERP URL set, Forge
+   station `AE-MASTER-01`, Forge inbox/outbox POSIX paths, and two active Forge
+   Actions (`Process`, `Separation`).
+4. Open a new **Gravure Job** form: upload panel, four Files tables, auto-refresh
+   controls and workflow actions are present. The Gravure Job list starts empty
+   — create jobs from the new site's own Sales Orders.
+5. `Client Script` list shows the three Gravure Job scripts enabled.
 
-- Workflow / states not yet installed — no `workflow_state` field yet
-- No worker: `Create Folders`, `Convert to PDF`, `Run Prepress` only queue a row
-- `Gravure Settings.ae_hotfolder`, `ae_ticket`, `navigator_hotfolder` are blank
-  because those values are **not yet confirmed by the plant**
+## Keeping the app in sync with live
+
+From the repo root, with `engine/.env` configured for the live ERP:
+
+```powershell
+python scripts\sync_live_doctypes_to_app.py --check
+```
+
+Re-run without `--check` to regenerate DocType JSON, `data/setup.json` and the
+three client-script files from live. The generator only reads live ERP data; it
+never writes to the ERP.

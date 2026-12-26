@@ -1,60 +1,343 @@
 {
- "actions": [],
- "creation": "2026-12-13 00:00:00.000000",
- "doctype": "DocType",
- "engine": "InnoDB",
- "field_order": [
-  "sb_nas", "nas_root", "allowed_root_name",
-  "sb_ae", "ae_hotfolder", "ae_ticket", "ae_result_folder",
-  "sb_nav", "navigator_hotfolder",
-  "sb_worker", "worker_poll_seconds",
-  "sb_rules", "rule_screen_ruling", "rule_cell_depth", "rule_cell_angle", "rule_wall_angle", "rule_cell_shape", "rule_trap", "rule_choke",
-  "rules_verified"
- ],
- "fields": [
-  {"fieldname": "sb_nas", "fieldtype": "Section Break", "label": "NAS"},
-  {"fieldname": "nas_root", "fieldtype": "Data", "label": "NAS root", "default": "/share/KGAUTOMATION", "reqd": 1},
-  {"fieldname": "allowed_root_name", "fieldtype": "Data", "label": "Allowed root name", "default": "KGAUTOMATION", "reqd": 1, "description": "The worker refuses any path whose root folder is not named this."},
-
-  {"fieldname": "sb_ae", "fieldtype": "Section Break", "label": "Esko Automation Engine"},
-  {"fieldname": "ae_hotfolder", "fieldtype": "Data", "label": "AE hot folder", "description": "Worker drops job XML + artwork here. Blank until confirmed."},
-  {"fieldname": "ae_ticket", "fieldtype": "Data", "label": "AE ticket name", "description": "Blank until the plant confirms which ticket to use."},
-  {"fieldname": "ae_result_folder", "fieldtype": "Data", "label": "AE result folder"},
-
-  {"fieldname": "sb_nav", "fieldtype": "Section Break", "label": "Navigator"},
-  {"fieldname": "navigator_hotfolder", "fieldtype": "Data", "label": "Navigator hot folder", "description": "Blank until the Navigator submission mechanism is confirmed."},
-
-  {"fieldname": "sb_worker", "fieldtype": "Section Break", "label": "Worker"},
-  {"fieldname": "worker_poll_seconds", "fieldtype": "Int", "label": "Poll interval (seconds)", "default": "15"},
-
-  {"fieldname": "sb_rules", "fieldtype": "Section Break", "label": "Shop rules"},
-  {"fieldname": "rule_screen_ruling", "fieldtype": "Data", "label": "Screen ruling"},
-  {"fieldname": "rule_cell_depth", "fieldtype": "Data", "label": "Cell depth"},
-  {"fieldname": "rule_cell_angle", "fieldtype": "Data", "label": "Cell angle"},
-  {"fieldname": "rule_wall_angle", "fieldtype": "Data", "label": "Wall angle"},
-  {"fieldname": "rule_cell_shape", "fieldtype": "Data", "label": "Cell shape"},
-  {"fieldname": "rule_trap", "fieldtype": "Data", "label": "Trap"},
-  {"fieldname": "rule_choke", "fieldtype": "Data", "label": "Choke"},
-  {"fieldname": "rules_verified", "fieldtype": "Check", "label": "Shop rules verified by the plant", "description": "Until ticked, derived values are provisional and must not be silently applied."}
- ],
- "index_web_pages_for_search": 0,
- "issingle": 1,
- "links": [],
- "modified": "2026-12-13 00:00:00.000000",
- "modified_by": "Administrator",
- "module": "Gravure Automation",
- "name": "Gravure Settings",
- "owner": "Administrator",
- "permissions": [
-  {"role": "System Manager", "create": 1, "delete": 1, "email": 1, "print": 1, "read": 1, "share": 1, "write": 1},
-  {"role": "Gravure Intake", "read": 1},
-  {"role": "Gravure Prepress", "read": 1},
-  {"role": "Gravure QC", "read": 1},
-  {"role": "Gravure CS", "read": 1},
-  {"role": "Gravure Engraving", "read": 1},
-  {"role": "Gravure Worker", "read": 1}
- ],
- "sort_field": "modified",
- "sort_order": "DESC",
- "states": []
+  "doctype": "DocType",
+  "name": "Gravure Settings",
+  "module": "Gravure Automation",
+  "custom": 0,
+  "istable": 0,
+  "issingle": 1,
+  "is_submittable": 0,
+  "editable_grid": 1,
+  "engine": "InnoDB",
+  "allow_rename": 0,
+  "show_title_field_in_link": 0,
+  "track_changes": 0,
+  "allow_bulk_edit": 1,
+  "quick_entry": 0,
+  "sort_field": "creation",
+  "sort_order": "DESC",
+  "actions": [],
+  "links": [],
+  "states": [],
+  "creation": "2026-12-14 09:31:07.400228",
+  "modified": "2026-12-25 03:22:30.061068",
+  "field_order": [
+    "sb_nas",
+    "nas_root",
+    "allowed_root_name",
+    "col_break_sb_nas",
+    "nas_smb_root",
+    "file_upload_enabled",
+    "scan_nas_enabled",
+    "scan_interval_seconds",
+    "sb_erp",
+    "erp_url",
+    "sb_worker",
+    "worker_enabled",
+    "worker_poll_seconds",
+    "worker_version",
+    "col_break_sb_worker",
+    "worker_host",
+    "worker_last_seen",
+    "worker_last_error",
+    "sb_nav",
+    "navigator_enabled",
+    "navigator_hotfolder",
+    "col_break_sb_nav",
+    "navigator_host",
+    "sb_rules",
+    "rules_verified",
+    "forge_station",
+    "forge_inbox",
+    "forge_outbox",
+    "forge_poll_seconds",
+    "forge_timeout_minutes",
+    "forge_stable_seconds",
+    "forge_max_parallel",
+    "forge_actions",
+    "forge_enabled"
+  ],
+  "fields": [
+    {
+      "fieldname": "sb_nas",
+      "fieldtype": "Section Break",
+      "label": "NAS"
+    },
+    {
+      "fieldname": "nas_root",
+      "fieldtype": "Data",
+      "label": "NAS root",
+      "reqd": 1,
+      "default": "/share/KGAUTOMATION",
+      "in_list_view": 1
+    },
+    {
+      "fieldname": "allowed_root_name",
+      "fieldtype": "Data",
+      "label": "Allowed root name",
+      "reqd": 1,
+      "default": "KGAUTOMATION",
+      "in_list_view": 1,
+      "description": "The worker refuses any path whose root folder is not named this."
+    },
+    {
+      "fieldname": "col_break_sb_nas",
+      "fieldtype": "Column Break"
+    },
+    {
+      "fieldname": "nas_smb_root",
+      "fieldtype": "Data",
+      "label": "NAS root as Windows sees it",
+      "description": "UNC path of the same folder, e.g. \\\\KREATIV\\KGAUTOMATION. Used only to build the 'Open folder' link. Leave empty and the link is withheld rather than guessed."
+    },
+    {
+      "fieldname": "file_upload_enabled",
+      "fieldtype": "Check",
+      "label": "File upload enabled",
+      "default": "1",
+      "description": "Off hides the upload panel on every job. Existing files and the worker's copy queue are unaffected."
+    },
+    {
+      "fieldname": "scan_nas_enabled",
+      "fieldtype": "Check",
+      "label": "Pull files from NAS",
+      "default": "1",
+      "description": "Read-only: list the job's NAS folders and add Manual rows for files found there. Never writes to the NAS."
+    },
+    {
+      "fieldname": "scan_interval_seconds",
+      "fieldtype": "Int",
+      "label": "NAS scan interval (seconds)",
+      "default": "60",
+      "description": "How often the worker re-scans each job folder. Minimum 15."
+    },
+    {
+      "fieldname": "sb_erp",
+      "fieldtype": "Section Break",
+      "label": "ERP"
+    },
+    {
+      "fieldname": "erp_url",
+      "fieldtype": "Data",
+      "label": "ERP URL",
+      "description": "The site this worker talks to. The worker logs a warning if it does not match the URL it was started with."
+    },
+    {
+      "fieldname": "sb_worker",
+      "fieldtype": "Section Break",
+      "label": "Worker"
+    },
+    {
+      "fieldname": "worker_enabled",
+      "fieldtype": "Check",
+      "label": "Worker enabled",
+      "default": "1"
+    },
+    {
+      "fieldname": "worker_poll_seconds",
+      "fieldtype": "Int",
+      "label": "Poll interval (seconds)",
+      "default": "15"
+    },
+    {
+      "fieldname": "worker_version",
+      "fieldtype": "Data",
+      "label": "Worker version",
+      "read_only": 1
+    },
+    {
+      "fieldname": "col_break_sb_worker",
+      "fieldtype": "Column Break"
+    },
+    {
+      "fieldname": "worker_host",
+      "fieldtype": "Data",
+      "label": "Worker host",
+      "read_only": 1
+    },
+    {
+      "fieldname": "worker_last_seen",
+      "fieldtype": "Datetime",
+      "label": "Worker last seen",
+      "read_only": 1
+    },
+    {
+      "fieldname": "worker_last_error",
+      "fieldtype": "Small Text",
+      "label": "Worker last error",
+      "read_only": 1
+    },
+    {
+      "fieldname": "sb_nav",
+      "fieldtype": "Section Break",
+      "label": "Navigator"
+    },
+    {
+      "fieldname": "navigator_enabled",
+      "fieldtype": "Check",
+      "label": "Navigator enabled",
+      "default": "0"
+    },
+    {
+      "fieldname": "navigator_hotfolder",
+      "fieldtype": "Data",
+      "label": "Navigator hot folder",
+      "description": "Blank until the submission mechanism is confirmed."
+    },
+    {
+      "fieldname": "col_break_sb_nav",
+      "fieldtype": "Column Break"
+    },
+    {
+      "fieldname": "navigator_host",
+      "fieldtype": "Data",
+      "label": "Navigator host"
+    },
+    {
+      "fieldname": "sb_rules",
+      "fieldtype": "Section Break",
+      "label": "Shop rules"
+    },
+    {
+      "fieldname": "rules_verified",
+      "fieldtype": "Check",
+      "label": "Shop rules verified by the plant",
+      "default": "0",
+      "description": "Until ticked, no rule is trusted and derived values must not be applied."
+    },
+    {
+      "fieldname": "forge_station",
+      "fieldtype": "Data",
+      "label": "Forge Station"
+    },
+    {
+      "fieldname": "forge_inbox",
+      "fieldtype": "Data",
+      "label": "Forge Inbox Folder"
+    },
+    {
+      "fieldname": "forge_outbox",
+      "fieldtype": "Data",
+      "label": "Forge Outbox Folder"
+    },
+    {
+      "fieldname": "forge_poll_seconds",
+      "fieldtype": "Int",
+      "label": "Poll Interval (seconds)",
+      "default": "5"
+    },
+    {
+      "fieldname": "forge_timeout_minutes",
+      "fieldtype": "Int",
+      "label": "Timeout (minutes)",
+      "default": "20"
+    },
+    {
+      "fieldname": "forge_stable_seconds",
+      "fieldtype": "Int",
+      "label": "Output settle time (seconds)",
+      "default": "10"
+    },
+    {
+      "fieldname": "forge_max_parallel",
+      "fieldtype": "Int",
+      "label": "Max parallel passes",
+      "default": "1"
+    },
+    {
+      "fieldname": "forge_actions",
+      "fieldtype": "Table",
+      "label": "Forge Actions",
+      "options": "Forge Action"
+    },
+    {
+      "fieldname": "forge_enabled",
+      "fieldtype": "Check",
+      "label": "Forge Enabled",
+      "default": "1"
+    }
+  ],
+  "permissions": [
+    {
+      "role": "System Manager",
+      "create": 1,
+      "delete": 1,
+      "email": 1,
+      "print": 1,
+      "read": 1,
+      "share": 1,
+      "write": 1
+    },
+    {
+      "role": "Gravure Intake",
+      "create": 1,
+      "delete": 1,
+      "email": 1,
+      "print": 1,
+      "read": 1,
+      "share": 1,
+      "write": 1
+    },
+    {
+      "role": "Gravure Prepress",
+      "create": 1,
+      "delete": 1,
+      "email": 1,
+      "print": 1,
+      "read": 1,
+      "share": 1,
+      "write": 1
+    },
+    {
+      "role": "Gravure QC",
+      "create": 1,
+      "delete": 1,
+      "email": 1,
+      "print": 1,
+      "read": 1,
+      "share": 1,
+      "write": 1
+    },
+    {
+      "role": "Gravure CS",
+      "create": 1,
+      "delete": 1,
+      "email": 1,
+      "print": 1,
+      "read": 1,
+      "share": 1,
+      "write": 1
+    },
+    {
+      "role": "Gravure Engraving",
+      "create": 1,
+      "delete": 1,
+      "email": 1,
+      "print": 1,
+      "read": 1,
+      "share": 1,
+      "write": 1
+    },
+    {
+      "role": "Gravure Worker",
+      "create": 1,
+      "delete": 1,
+      "email": 1,
+      "print": 1,
+      "read": 1,
+      "share": 1,
+      "write": 1
+    },
+    {
+      "role": "Gravure Imaging",
+      "email": 1,
+      "print": 1,
+      "read": 1
+    },
+    {
+      "role": "Gravure Viewer",
+      "email": 1,
+      "print": 1,
+      "read": 1
+    }
+  ]
 }
