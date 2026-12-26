@@ -1070,6 +1070,51 @@ def _source_stem(filename: str) -> str:
     return Path(name).stem
 
 
+def _page_spaces(page: Any, reader: PdfReader, meta: PdfMetaReader) -> tuple[list[str], list[list[str]]]:
+    """The Separation names and DeviceN name-sets referenced by one page."""
+    scanner = _Scanner(reader, meta)
+    scanner.scan_page(page)
+    sep = sorted(scanner.separations, key=lambda item: (item.lower(), item))
+    devn = [list(item) for item in sorted(
+        scanner.device_n_sets,
+        key=lambda tup: tuple(s.lower() for s in tup))]
+    return sep, devn
+
+
+def _page_boxes(page: Any) -> dict[str, tuple[float, ...]]:
+    """The page boxes of one page, keyed by PDF name."""
+    boxes: dict[str, tuple[float, ...]] = {}
+    for name in ("/MediaBox", "/CropBox", "/TrimBox", "/BleedBox", "/ArtBox"):
+        raw = _raw(page, NameObject(name))
+        if raw is None:
+            continue
+        try:
+            boxes[name] = tuple(float(v) for v in raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            continue
+    return boxes
+
+
+def _boxes_same(a: dict[str, tuple[float, ...]],
+                b: dict[str, tuple[float, ...]]) -> bool:
+    if set(a) != set(b):
+        return False
+    for key in a:
+        if tuple(round(float(v), 4) for v in a[key]) != tuple(round(float(v), 4) for v in b[key]):
+            return False
+    return True
+
+
+def _colour_rows(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """The Sales Order colour rows, in cylinder/sequence order."""
+    rows = [r for r in (spec.get("separations") or []) if isinstance(r, dict)]
+    return sorted(rows, key=lambda item: (
+        item.get("cylinder") is None,
+        item.get("cylinder") if isinstance(item.get("cylinder"), (int, float)) else 0,
+        item.get("row") if isinstance(item.get("row"), (int, float)) else 0,
+    ))
+
+
 def check_pdf(*, input_path: Path, inventory_path: Path, job_spec_path: Path,
               profiles_path: Path, report_path: Path | None = None,
               pass_id: str = "", output_name: str = "") -> dict[str, Any]:
@@ -1224,16 +1269,102 @@ def check_pdf(*, input_path: Path, inventory_path: Path, job_spec_path: Path,
             "forgeplate_resources": result_spaces.forgeplate_resources,
             "forgeplate_literal": forgeplate_literal,
         }
-        if result_spaces.pages != 1:
+
+        # -- page count: one composite page plus one page per colour row -----
+        rows = _colour_rows(spec or {})
+        expected_pages = 1 + len(rows)
+        if result_spaces.pages != expected_pages:
             errors.append(
-                "the separated output must be a single-page PDF with all "
-                f"separations in one file; it has {result_spaces.pages} page(s)")
+                "the separated output must have one full-colour composite page "
+                f"plus one page per colour row ({expected_pages}); it has "
+                f"{result_spaces.pages} page(s)")
+
+        # -- no /ForgePlate ---------------------------------------------------
         if result_spaces.forgeplate_resources or forgeplate_literal:
             errors.append(
                 "the separated output must not contain /ForgePlate "
                 f"(colour spaces: {result_spaces.forgeplate_resources}, "
                 f"literal occurrences: {forgeplate_literal})")
 
+        # -- per-page geometry, ordering and ink isolation --------------------
+        page_boxes: list[dict[str, tuple[float, ...]]] = []
+        page_seps: list[list[str]] = []
+        page_sets: list[list[list[str]]] = []
+        try:
+            with input_path.open("rb") as result_handle:
+                result_reader = PdfReader(result_handle, strict=False)
+                result_meta = PdfMetaReader(result_reader, input_path)
+                for page in result_reader.pages:
+                    page_boxes.append(_page_boxes(page))
+                    seps, sets = _page_spaces(page, result_reader, result_meta)
+                    page_seps.append(seps)
+                    page_sets.append(sets)
+        except Exception as exc:
+            errors.append(f"the separated output cannot be scanned per page: {exc}")
+            result_reader = None  # type: ignore[assignment]
+
+        if result_reader is not None and page_boxes:
+            reference = page_boxes[0]
+            for index, boxes in enumerate(page_boxes, start=1):
+                if not _boxes_same(reference, boxes):
+                    errors.append(
+                        f"page {index} does not have the same page size and "
+                        f"boxes as page 1 (media/trim/bleed/art must match)")
+
+            # page 1 is the full-colour composite: it must carry every source
+            # Separation and DeviceN space.
+            if inventory and inventory.get("ok"):
+                source = report.get("source") or {}
+                source_seps = [str(s) for s in (source.get("separations") or [])]
+                source_sets = [tuple(str(x) for x in s)
+                               for s in (source.get("device_n_sets") or [])]
+                composite_seps = set(page_seps[0])
+                composite_sets = set(tuple(s) for s in page_sets[0])
+                for name in source_seps:
+                    if name not in composite_seps:
+                        errors.append(
+                            "a source Separation colour space is missing from "
+                            f"the composite page 1: /{name}")
+                for nameset in source_sets:
+                    if tuple(nameset) not in composite_sets:
+                        errors.append(
+                            "a source DeviceN colour space is missing from the "
+                            f"composite page 1: {' /'.join(nameset)}")
+                report["preserved"] = {
+                    "separations": all(n in composite_seps for n in source_seps),
+                    "device_n_sets": all(tuple(s) in composite_sets for s in source_sets),
+                }
+                report["non_printing_spaces"] = _non_printing_names(
+                    source_seps, source_sets,
+                    list(result_spaces.separations),
+                    [list(s) for s in result_spaces.device_n_sets])
+
+            # pages 2..N+1: one per colour row, in cylinder/sequence order,
+            # each showing only its own ink.
+            for position, row in enumerate(rows, start=2):
+                page_index = position - 1
+                if page_index >= len(page_seps):
+                    continue
+                color = str(row.get("color") or "").strip()
+                try:
+                    key, display = match_order_colour(
+                        color, _ink_name_map(page_seps[page_index], page_sets[page_index]), ink_map)
+                except ValueError:
+                    key = normalise(color)
+                    display = color
+                page_sep_set = {normalise(n) for n in page_seps[page_index]}
+                page_devn_keys = set()
+                for nameset in page_sets[page_index]:
+                    for name in nameset:
+                        page_devn_keys.add(normalise(name))
+                available = page_sep_set | page_devn_keys
+                if key and key not in available:
+                    errors.append(
+                        f"page {position} (colour '{color}', cylinder "
+                        f"{row.get('cylinder')}) does not carry its ink "
+                        f"'{display}' in any Separation or DeviceN colour space")
+
+        # -- preserved/added spaces across the whole output -------------------
         if inventory and inventory.get("ok"):
             source = report.get("source") or {}
             source_seps = [str(s) for s in (source.get("separations") or [])]
@@ -1257,23 +1388,14 @@ def check_pdf(*, input_path: Path, inventory_path: Path, job_spec_path: Path,
                     + " /".join(nameset))
             added_seps = [name for name in result_seps if name not in source_sep_set]
             added_sets = [list(s) for s in result_sets if s not in source_set_set]
-            report["preserved"] = {
-                "separations": not missing_seps,
-                "device_n_sets": not missing_sets,
-                "missing_separations": missing_seps,
-                "missing_device_n_sets": missing_sets,
-            }
             report["added_separations"] = added_seps
             report["added_device_n_sets"] = added_sets
-            report["non_printing_spaces"] = _non_printing_names(
-                source_seps, source_sets, result_seps, result_sets)
 
-        # -- expected inks from the Sales Order colour rows -----------------
-        rows = (spec or {}).get("separations")
+        # -- expected inks from the Sales Order colour rows -------------------
         expected: list[dict[str, Any]] = []
         output_inks = _ink_name_map(result_spaces.separations,
                                     result_spaces.device_n_sets)
-        if not isinstance(rows, list) or not rows:
+        if not rows:
             errors.append(
                 "the job spec has no cylinder colour rows (separations); the "
                 "printing inks cannot be verified")

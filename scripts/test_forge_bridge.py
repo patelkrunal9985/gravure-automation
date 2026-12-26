@@ -303,6 +303,75 @@ class TestDelivery(BridgeTestBase):
         (out_dir / f"{PASS_ID}__KG2627070276_processed.pdf").write_bytes(b"%PDF-1.4 output")
         return in_dir, out_dir
 
+    def test_a_slow_task_is_waited_for_instead_of_being_failed_or_relaunched(self):
+        bridge = self.make_bridge(extra={
+            "max_attempts": 1,
+            "result_timeout_seconds": 900,
+        })
+        in_dir, out_dir = self._local_pass_files(bridge)
+        (out_dir / f"{PASS_ID}.done").unlink()
+        (out_dir / f"{PASS_ID}__KG2627070276_processed.pdf").unlink()
+        bridge.state[PASS_ID] = {
+            "pass_id": PASS_ID,
+            "action": "process",
+            "source": STAGED_NAME,
+            "state": "running",
+            "attempts": 1,
+            "started": forge_bridge.now(),
+            "updated": forge_bridge.now(),
+        }
+        bridge._save_state()
+
+        record = bridge.state[PASS_ID]
+        bridge.deliver(PASS_ID, record)
+
+        self.assertEqual(record["state"], "staged")
+        self.assertEqual(record["attempts"], 1)
+        self.assertNotIn("reason", record)
+        self.assertIn("next_attempt", record)
+        self.assertTrue((in_dir / STAGED_NAME).exists())
+
+        # The marker arrives before the result timeout: the next poll delivers
+        # the result without launching the task a second time.
+        (out_dir / f"{PASS_ID}.done").write_text("ok", encoding="utf-8")
+        (out_dir / f"{PASS_ID}__KG2627070276_processed.pdf").write_bytes(
+            b"%PDF-1.4 output")
+        with mock.patch.object(forge_bridge.subprocess, "Popen") as popen:
+            bridge.poll()
+        self.assertFalse(popen.called)
+        self.assertEqual(record["state"], "delivered")
+        self.assertEqual(record["attempts"], 1)
+
+    def test_a_missing_marker_times_out_with_gravure_automation_wording(self):
+        bridge = self.make_bridge(extra={
+            "max_attempts": 1,
+            "result_timeout_seconds": 900,
+        })
+        bridge.state[PASS_ID] = {
+            "pass_id": PASS_ID,
+            "action": "process",
+            "source": STAGED_NAME,
+            "state": "staged",
+            "attempts": 1,
+            "started": "2020-01-01T00:00:00Z",
+            "next_attempt": "2020-01-01T00:15:00Z",
+            "updated": forge_bridge.now(),
+        }
+        bridge._save_state()
+
+        with mock.patch.object(forge_bridge.subprocess, "Popen") as popen:
+            bridge.poll()
+
+        self.assertFalse(popen.called)
+        record = bridge.state[PASS_ID]
+        self.assertEqual(record["state"], "failed")
+        self.assertIn("Gravure Automation", record["reason"])
+        self.assertNotIn("Automation Engine", record["reason"])
+        marker = self.nas_outbox / "process" / f"{PASS_ID}.error"
+        self.assertTrue(marker.is_file())
+        self.assertIn("Gravure Automation", marker.read_text(encoding="utf-8"))
+        self.assertNotIn("Automation Engine", marker.read_text(encoding="utf-8"))
+
     def test_a_marker_that_arrives_while_waiting_for_retry_is_delivered_without_relaunch(self):
         bridge = self.make_bridge()
         in_dir, out_dir = self._local_pass_files(bridge)

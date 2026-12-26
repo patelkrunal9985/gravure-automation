@@ -319,6 +319,8 @@ $OutboxRoot = [string] (Get-Value $config 'outbox_root' '')
 $ProfilesPath = [string] (Get-Value $config 'profiles_path' 'C:\Esko\bg_data_custom_v010\dat\Gravure\profiles.json')
 $PythonExe = [string] (Get-Value $config 'python' 'C:\Program Files\Python312\python.exe')
 $SeparationChecker = [string] (Get-Value $config 'separation_checker' 'C:\Esko\bg_data_custom_v010\dat\Gravure\Forge\forge_separation_check.py')
+$SeparationSplitter = [string] (Get-Value $config 'separation_splitter' 'C:\Esko\bg_data_custom_v010\dat\Gravure\Forge\forge_separation_split.py')
+if (-not $SeparationSplitter) { $SeparationSplitter = 'C:\Esko\bg_data_custom_v010\dat\Gravure\Forge\forge_separation_split.py' }
 $SeparationSuffix = [string] (Get-Value $config 'separation_suffix' '_separation')
 if (-not $SeparationSuffix) { $SeparationSuffix = '_separation' }
 
@@ -455,6 +457,9 @@ foreach ($inputPath in $inputPaths) {
     if (-not (Test-Path -LiteralPath $SeparationChecker -PathType Leaf)) {
       throw "the separation checker is missing: $SeparationChecker"
     }
+    if (-not (Test-Path -LiteralPath $SeparationSplitter -PathType Leaf)) {
+      throw "the separation splitter is missing: $SeparationSplitter"
+    }
     if (-not (Test-Path -LiteralPath $ProfilesPath -PathType Leaf)) {
       throw "the profiles file is missing: $ProfilesPath"
     }
@@ -473,27 +478,65 @@ foreach ($inputPath in $inputPaths) {
     $outputName = "$passId" + '__' + "$stem$suffix.pdf"
     $outboxTarget = Join-Path $outDir $outputName
     $reportPath = Join-Path $workDir "$passId.report.json"
+    $splitOutputPath = Join-Path $workDir $outputName
+    $splitReportPath = Join-Path $workDir "$passId.split-report.json"
 
-    # If the inbox and outbox are ever on different disks, moving/copying the
-    # output needs free room on the outbox disk. On the normal single-disk
-    # layout the file is moved without another copy.
-    $inputSize = (Get-Item -LiteralPath $inputPath).Length
-    $sourceRoot = [System.IO.Path]::GetPathRoot($inputPath)
-    $targetRoot = [System.IO.Path]::GetPathRoot($outboxTarget)
-    if (-not ($sourceRoot -and $targetRoot -and
-              $sourceRoot.Equals($targetRoot, [System.StringComparison]::OrdinalIgnoreCase))) {
-      $freeBytes = Get-FreeBytes $outboxTarget
-      $neededBytes = [int64] ($inputSize * 1.1) + 50MB
-      if ($freeBytes -ge 0 -and $freeBytes -lt $neededBytes) {
-        throw ("the outbox disk has only {0:N0} MB free but the output needs about {1:N0} MB" -f `
-          ($freeBytes / 1MB), ($neededBytes / 1MB))
+    # The PitStop transform must have changed the staged file before we split
+    # it. Compare the staged input SHA-256 against the source SHA-256 recorded
+    # in the job spec / source inventory.
+    $sourceSha = [string] (Get-Value $jobSpec 'source_sha256' '')
+    if (-not $sourceSha -and (Test-Path -LiteralPath $inventoryPath -PathType Leaf)) {
+      $inventory = Get-Content -LiteralPath $inventoryPath -Raw | ConvertFrom-Json
+      $sourceSha = [string] (Get-Value $inventory 'source_sha256' '')
+    }
+    if ($sourceSha) {
+      $inputHash = Get-FileHash -LiteralPath $inputPath -Algorithm SHA256 | Select-Object -ExpandProperty Hash
+      if ($inputHash -eq $sourceSha) {
+        throw "the separated output is identical to the source; the separation transform did not change the file"
       }
     }
 
+    # Split the single-page PitStop composite into one page per Sales Order
+    # colour row (page 1 = full-colour composite unchanged).
+    $splitterArgs = @(
+      $SeparationSplitter,
+      '--input', $inputPath,
+      '--output', $splitOutputPath,
+      '--job-spec', $specPath,
+      '--profiles', $ProfilesPath,
+      '--report', $splitReportPath,
+      '--pass-id', $passId,
+      '--output-name', $outputName
+    )
+    Write-ForgeLog 'separation-split-start' ([ordered]@{ pass_id = $passId; args = $splitterArgs })
+
+    $splitErrPath = Join-Path $workDir 'separation-split.err'
+    $splitOut = & $PythonExe @splitterArgs 2> $splitErrPath | Out-String
+    $splitExit = $LASTEXITCODE
+    $splitErr = ''
+    if (Test-Path -LiteralPath $splitErrPath) {
+      $splitErr = (Get-Content -LiteralPath $splitErrPath -Raw)
+    }
+    Write-ForgeLog 'separation-split-end' ([ordered]@{
+      pass_id = $passId
+      exit_code = $splitExit
+      output = $splitOut
+      stderr = $splitErr
+    })
+
+    if ($splitExit -ne 0) {
+      throw "separation split failed: $splitOut $splitErr"
+    }
+    if (-not (Test-Path -LiteralPath $splitOutputPath -PathType Leaf)) {
+      throw "separation split wrote no output: $splitOutputPath"
+    }
+
+    # Validate the multi-page split output against the inventory, spec and
+    # profiles (page count/order, ink isolation, matching boxes, /ForgePlate).
     $checkerArgs = @(
       $SeparationChecker,
       'check',
-      '--input', $inputPath,
+      '--input', $splitOutputPath,
       '--inventory', $inventoryPath,
       '--job-spec', $specPath,
       '--profiles', $ProfilesPath,
@@ -532,10 +575,23 @@ foreach ($inputPath in $inputPaths) {
       throw "separation validation failed: $details"
     }
 
-    # Hand the verified transformed PDF to the outbox. This moves the staged
-    # copy on the single-disk layout, so a big artwork never needs a second
-    # copy of its bytes.
-    $copyState = Move-OrLink-Verified $inputPath $outboxTarget
+    # Hand the verified multi-page separation output to the outbox. This moves
+    # the staged copy on the single-disk layout, so a big artwork never needs a
+    # second copy of its bytes.
+    $splitSize = (Get-Item -LiteralPath $splitOutputPath).Length
+    $sourceRoot = [System.IO.Path]::GetPathRoot($splitOutputPath)
+    $targetRoot = [System.IO.Path]::GetPathRoot($outboxTarget)
+    if (-not ($sourceRoot -and $targetRoot -and
+              $sourceRoot.Equals($targetRoot, [System.StringComparison]::OrdinalIgnoreCase))) {
+      $freeBytes = Get-FreeBytes $outboxTarget
+      $neededBytes = [int64] ($splitSize * 1.1) + 50MB
+      if ($freeBytes -ge 0 -and $freeBytes -lt $neededBytes) {
+        throw ("the outbox disk has only {0:N0} MB free but the output needs about {1:N0} MB" -f `
+          ($freeBytes / 1MB), ($neededBytes / 1MB))
+      }
+    }
+
+    $copyState = Move-OrLink-Verified $splitOutputPath $outboxTarget
     Write-ForgeLog 'outbox-written' ([ordered]@{ pass_id = $passId; file = $outputName; state = $copyState; action = 'separation' })
 
     # Make the result visible in the workflow's temporary output folder.

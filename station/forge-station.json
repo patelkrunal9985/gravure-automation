@@ -9,6 +9,7 @@
   "python": "C:\\Program Files\\Python312\\python.exe",
   "prepress_script": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge-Prepress.py",
   "separation_checker": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\forge_separation_check.py",
+  "separation_splitter": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\forge_separation_split.py",
   "separation_suffix": "_separation",
   "log_dir": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\log",
   "output_suffix": "_processed",

@@ -101,14 +101,15 @@ shared station becomes contended.
 | File | Where it lives on the station | What it does |
 |---|---|---|
 | `Forge-Process.ps1` | `<engine data>\Scripts\PowerShell\` | The Run Script task calls this. It reads the job spec, runs the prepress, writes the result into the local outbox and writes the `.done` / `.error` marker. |
-| `Forge-Separation.ps1` | `<engine data>\Scripts\PowerShell\` | The Run Script task of `swft/FORGE Separation` calls this after the PitStop separation task. It validates the transformed PDF against `<pass id>.source.json`, the job spec and `profiles.json`, files the result and report in the outbox and writes the `.done` / `.error` marker. |
-| `forge-station.json` | next to `Forge-Process.ps1` | All station settings: local staging roots, python path, prepress script, separation checker, log folder, CDR converter. |
+| `Forge-Separation.ps1` | `<engine data>\Scripts\PowerShell\` | The Run Script task of `swft/FORGE Separation` calls this after the PitStop separation task. It splits the transformed single-page composite into the multi-page separation PDF, validates it against `<pass id>.source.json`, the job spec and `profiles.json`, files the result and report in the outbox and writes the `.done` / `.error` marker. |
+| `forge-station.json` | next to `Forge-Process.ps1` | All station settings: local staging roots, python path, prepress script, separation checker and splitter, log folder, CDR converter. |
 | `Forge-Prepress.py` | `<custom data>\dat\Gravure\` | The prepress core: scales the artwork to the repeat the order asks for, sets trim / bleed / media boxes, writes the JSON report. |
 | `profiles.json` | `<custom data>\dat\Gravure\` | Bleed, trap profile, separation order, `ink_map`, effective resolution floor, per customer / substrate overrides. |
 | `forge_bridge.py` | `<custom data>\dat\Gravure\Forge\` | The NAS ↔ engine bridge. Polls the NAS inbox, copies files in, writes the separation source inventory, starts the action's workflow, copies the result back. |
-| `forge_separation_check.py` | `<custom data>\dat\Gravure\Forge\` | Read-only PDF colour-space checker for Separation: builds `<pass id>.source.json` before launch and validates the transformed PDF after the transform. Parses object metadata only and never loads stream payloads. |
+| `forge_separation_check.py` | `<custom data>\dat\Gravure\Forge\` | Read-only PDF colour-space checker for Separation: builds `<pass id>.source.json` before launch and validates the multi-page separation output after the split. Parses object metadata only and never loads stream payloads. |
+| `forge_separation_split.py` | `<custom data>\dat\Gravure\Forge\` | Splits the single-page PitStop composite into page 1 (full-colour composite) plus one page per Sales Order cylinder colour row, in cylinder order. |
 | `forge_nas_startup.ps1` | next to the bridge | Logon wrapper started by the scheduled task. Waits for the NAS, opens the SMB session with the stored Windows credential, maps X:/Y:/Z:, verifies the inbox/outbox, then starts the bridge. Log: `forge-startup.log`. |
-| `forge-bridge.json` | next to the bridge | Bridge settings: NAS roots, local root, engine host, ticket, java, job folder, retries, the ERPNext fallback. |
+| `forge-bridge.json` | next to the bridge | Bridge settings: NAS roots, local root, engine host, ticket, java, job folder, result timeout, retries, the ERPNext fallback. |
 | `forge_erp.py` | next to the bridge | Read-only ERPNext client, used only by the fallback below. |
 | `forge_job_spec.py` | next to the bridge (copy of `worker\forge_job_spec.py`) | The job spec builder, shared with the worker so both sides produce the same spec. |
 | `install_forge_station.ps1` | repository | Copies all files above onto the station, backing up what it replaces. |
@@ -596,15 +597,18 @@ Start -> PITSTOPTASK (Forge Separation.eal, in place) -> RUNSCRIPT (Forge-Separa
   top-level Separation names and DeviceN namesets. The checker walks PDF
   object metadata without reading stream payloads, so a 1 GB artwork is not
   loaded into memory.
-- `Forge-Separation.ps1` then runs `forge_separation_check.py check`:
-  the transformed PDF must be a different file from the source, single page,
-  PDF only, free of `/ForgePlate`, keep every source Separation / DeviceN
-  space, and contain a printing ink for every cylinder colour row of the job
-  spec (`separations`) via `profiles.json` `ink_map` / Pantone matching.
-  `Kre *`, `Dimensions and text`, `None` and `All` are never accepted as
-  printing inks. Added spaces (for example `Cyan/Magenta/Yellow/Black`) are
-  reported but allowed.
-- On success the verified PDF is filed as
+- `Forge-Separation.ps1` first runs `forge_separation_split.py` to split the
+  transformed single-page composite into one full-colour composite page plus
+  one isolated page per Sales Order colour row (cylinder order), then runs
+  `forge_separation_check.py check`: the separated PDF must be a different
+  file from the source, have `1 + len(separations)` pages, the same page
+  boxes on every page, the full source Separation / DeviceN spaces on page 1,
+  each cylinder colour row's printing ink present on its page, PDF only and
+  free of `/ForgePlate`. Colours are matched via `profiles.json` `ink_map` /
+  Pantone matching. `Kre *`, `Dimensions and text`, `None` and `All` are never
+  accepted as printing inks. Added spaces (for example
+  `Cyan/Magenta/Yellow/Black`) are reported but allowed.
+- On success the verified multi-page PDF is filed as
   `<pass id>__<source stem>_separation.pdf` under `outbox\separation\` with
   `<pass id>.report.json` (`tool: forge-separation`, action `separation`) and
   `<pass id>.done`; failures write `<pass id>.error`. The report is archived
@@ -614,6 +618,11 @@ Start -> PITSTOPTASK (Forge Separation.eal, in place) -> RUNSCRIPT (Forge-Separa
   staged copy is transformed. The original artwork is never moved, modified
   or deleted, and the worker saves the result next to the source as
   `<source stem>_separation.pdf` and records `Converted` on the file row.
+
+The bridge waits for the station `.done` / `.error` marker for
+`result_timeout_seconds` (15 minutes) before treating a pass as failed, so a
+long separation is not relaunched while it is still running. `max_attempts`
+limits how often a task is launched for the same pass.
 
 `ae\build_separation_workflow.py` builds and saves the workflow ticket; the
 AE workflow must be saved before live Separation passes are queued.

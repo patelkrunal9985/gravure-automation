@@ -40,7 +40,7 @@ import subprocess
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -128,6 +128,7 @@ class Bridge:
         self.launcher_timeout = float(config.get("launcher_timeout_seconds", 1800))
         self.max_attempts = int(config.get("max_attempts", 3))
         self.retry_seconds = float(config.get("retry_seconds", 60))
+        self.result_timeout_seconds = float(config.get("result_timeout_seconds", 900))
         self.keep_local_files = bool(config.get("keep_local_files", False))
         fallback = config.get("erp_fallback") or {}
         self.erp_fallback_enabled = bool(
@@ -158,14 +159,32 @@ class Bridge:
         for record in self.state.values():
             if isinstance(record, dict) and record.get("state") == "running":
                 record["state"] = "staged"
-                record["reason"] = "the bridge restarted while the station task was running"
-                record["next_attempt"] = datetime.fromtimestamp(
-                    time.time() + self.retry_seconds, tz=timezone.utc
-                ).strftime("%Y-%m-%dT%H:%M:%SZ")
+                record["reason"] = "the bridge restarted while the Gravure Automation task was running"
+                record["next_attempt"] = self.result_deadline(record).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                )
                 record["updated"] = now()
                 recovered = True
         if recovered:
             self._save_state()
+
+    def result_deadline(self, record: dict) -> datetime:
+        """Latest time to wait for the done/error marker of a pass.
+
+        The launcher can return while the station task is still running, so
+        the marker has to be awaited for the configured result timeout before
+        a pass is treated as failed or retried.
+        """
+        started = record.get("started")
+        if started:
+            try:
+                base = datetime.fromisoformat(str(started).replace("Z", "+00:00"))
+                if base.tzinfo is None:
+                    base = base.replace(tzinfo=timezone.utc)
+                return base + timedelta(seconds=self.result_timeout_seconds)
+            except ValueError:
+                pass
+        return datetime.now(timezone.utc) + timedelta(seconds=self.result_timeout_seconds)
 
     def _load_state(self) -> None:
         if self.state_path.is_file():
@@ -474,7 +493,13 @@ class Bridge:
             action = record["action"]
             if self.collect_output(action, pass_id) is not None:
                 # The station finished while the pass was waiting for its
-                # retry; deliver the result instead of launching it again.
+                # result; deliver it instead of launching it again.
+                self.deliver(pass_id, record)
+                continue
+            if int(record.get("attempts", 0)) >= self.max_attempts:
+                # Every allowed attempt has run and its result timeout passed
+                # without a marker: record the failure instead of launching
+                # another task for the same pass.
                 self.deliver(pass_id, record)
                 continue
             local_file = self.local_inbox / action / record["source"]
@@ -516,6 +541,7 @@ class Bridge:
             record["state"] = "running"
             record["started"] = now()
             record["attempts"] = int(record.get("attempts", 0)) + 1
+            record.pop("reason", None)
             record["updated"] = now()
             self.log("launch", pass_id=pass_id, action=action, file=record["source"],
                      ticket=ticket)
@@ -539,9 +565,27 @@ class Bridge:
         marker = self.collect_output(action, pass_id)
         if marker is None:
             reason = (
-                "the Automation Engine task ended without a result; "
+                "the Gravure Automation task did not produce a result within "
+                f"{int(self.result_timeout_seconds // 60)} minute(s); "
                 "the station script did not write a done or error marker"
             )
+            now_dt = datetime.now(timezone.utc)
+            deadline = self.result_deadline(record)
+            previous_state = record.get("state")
+            if now_dt < deadline:
+                # The launcher returns when it has handed the task over; the
+                # station script keeps running and writes the marker later.
+                # Keep checking for it on every poll instead of launching a
+                # duplicate task while the first one is still working.
+                record["state"] = "staged"
+                record["next_attempt"] = deadline.strftime("%Y-%m-%dT%H:%M:%SZ")
+                record["updated"] = now()
+                if previous_state == "running":
+                    self.log("waiting", pass_id=pass_id,
+                             timeout_seconds=int(self.result_timeout_seconds),
+                             next_attempt=record["next_attempt"])
+                self._save_state()
+                return
             attempts = int(record.get("attempts", 1))
             if attempts < self.max_attempts:
                 # the task itself failed, the file may still be fine

@@ -20,7 +20,7 @@ import tracemalloc
 import unittest
 from pathlib import Path
 
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 from pypdf.generic import (
     ArrayObject,
     DecodedStreamObject,
@@ -159,16 +159,33 @@ def make_separation_pdf(path: Path, *, extra_content: bytes = b"",
     with path.open("wb") as handle:
         writer.write(handle)
 
+def make_multi_page_output(source_pdf: Path, target: Path, *,
+                           page_count: int | None = None,
+                           blank_pages: bool = False) -> None:
+    """Write a separated output: page 1 composite plus one page per ink."""
+    count = page_count if page_count is not None else 1 + len(ORDER_ROWS)
+    reader = PdfReader(source_pdf)
+    writer = PdfWriter()
+    for index in range(count):
+        if index == 0 or not blank_pages:
+            writer.add_page(reader.pages[0])
+        else:
+            writer.add_blank_page(width=300, height=300)
+    with target.open("wb") as handle:
+        writer.write(handle)
+
 
 class SeparationTestBase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="forge-sep-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.source = self.tmp / "source.pdf"
+        self.transformed = self.tmp / "transformed-single.pdf"
         self.output = self.tmp / "transformed.pdf"
         make_separation_pdf(self.source)
-        make_separation_pdf(self.output, extra_content=b"% transformed\n",
+        make_separation_pdf(self.transformed, extra_content=b"% transformed\n",
                             added_sets=True)
+        make_multi_page_output(self.transformed, self.output)
         self.source_inventory = check.build_inventory(self.source)
         self.inventory_path = self.tmp / "source.json"
         self.inventory_path.write_text(
@@ -229,7 +246,7 @@ class TestSeparationChecker(SeparationTestBase):
     def test_the_transformed_output_passes_with_all_source_spaces(self):
         report = self.run_check()
         self.assertTrue(report["ok"], report["errors"])
-        self.assertEqual(report["result"]["pages"], 1)
+        self.assertEqual(report["result"]["pages"], 1 + len(ORDER_ROWS))
         self.assertEqual(report["source"]["sha256"], self.source_inventory["source_sha256"])
         self.assertNotEqual(report["output_sha256"], report["source"]["sha256"])
         self.assertTrue(report["preserved"]["separations"])
@@ -252,35 +269,49 @@ class TestSeparationChecker(SeparationTestBase):
         self.assertTrue(any("identical to the source" in e for e in report["errors"]))
 
     def test_a_missing_source_separation_space_fails(self):
+        single = self.tmp / "missing-sep-single.pdf"
+        make_separation_pdf(single, extra_content=b"% changed\n", omit="/CSGreen")
         bad = self.tmp / "missing-sep.pdf"
-        make_separation_pdf(bad, extra_content=b"% changed\n", omit="/CSGreen")
+        make_multi_page_output(single, bad)
         report = self.run_check(input_path=bad)
         self.assertFalse(report["ok"])
         self.assertTrue(any("Separation colour space is missing" in e
                             for e in report["errors"]), report["errors"])
 
     def test_a_missing_source_devicen_set_fails(self):
+        single = self.tmp / "missing-set-single.pdf"
+        make_separation_pdf(single, extra_content=b"% changed\n", omit="/CSMain")
         bad = self.tmp / "missing-set.pdf"
-        make_separation_pdf(bad, extra_content=b"% changed\n", omit="/CSMain")
+        make_multi_page_output(single, bad)
         report = self.run_check(input_path=bad)
         self.assertFalse(report["ok"])
         self.assertTrue(any("DeviceN colour space is missing" in e
                             for e in report["errors"]), report["errors"])
 
     def test_forgeplate_is_rejected(self):
+        single = self.tmp / "plate-single.pdf"
+        make_separation_pdf(single, extra_content=b"% changed\n", forgeplate=True)
         bad = self.tmp / "plate.pdf"
-        make_separation_pdf(bad, extra_content=b"% changed\n", forgeplate=True)
+        make_multi_page_output(single, bad)
         report = self.run_check(input_path=bad)
         self.assertFalse(report["ok"])
         self.assertTrue(any("/ForgePlate" in e for e in report["errors"]),
                         report["errors"])
 
-    def test_multi_page_output_is_rejected(self):
+    def test_wrong_page_count_is_rejected(self):
         bad = self.tmp / "two-pages.pdf"
-        make_separation_pdf(bad, extra_content=b"% changed\n", pages=2)
+        make_multi_page_output(self.transformed, bad, page_count=2)
         report = self.run_check(input_path=bad)
         self.assertFalse(report["ok"])
-        self.assertTrue(any("single-page PDF" in e for e in report["errors"]),
+        self.assertTrue(any("one full-colour composite page plus one page per colour row" in e
+                            for e in report["errors"]), report["errors"])
+
+    def test_a_page_missing_its_ink_is_rejected(self):
+        bad = self.tmp / "missing-ink-page.pdf"
+        make_multi_page_output(self.transformed, bad, blank_pages=True)
+        report = self.run_check(input_path=bad)
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("does not carry its ink" in e for e in report["errors"]),
                         report["errors"])
 
     def test_a_missing_order_ink_fails_with_an_ink_map_message(self):
@@ -499,6 +530,7 @@ if POWERSHELL:
                 "profiles_path": str(PROFILES),
                 "python": PYTHON,
                 "separation_checker": str(STATION / "forge_separation_check.py"),
+                "separation_splitter": str(STATION / "forge_separation_split.py"),
                 "separation_suffix": "_separation",
                 "log_dir": str(self.tmp / "log"),
             }
@@ -555,14 +587,16 @@ if POWERSHELL:
             out_dir = self.outbox / "separation"
             produced = out_dir / f"{self.pass_id}__artwork_separation.pdf"
             self.assertTrue(produced.is_file())
-            self.assertEqual(produced.read_bytes(), self.transformed.read_bytes())
+            self.assertEqual(check.build_inventory(produced)["pages"],
+                             1 + len(ORDER_ROWS))
             self.assertTrue((out_dir / f"{self.pass_id}.report.json").is_file())
             self.assertTrue((out_dir / f"{self.pass_id}.done").is_file())
             self.assertFalse((out_dir / f"{self.pass_id}.error").exists())
             self.assertTrue((self.ae_out / produced.name).is_file())
             report = json.loads(
                 (out_dir / f"{self.pass_id}.report.json").read_text(encoding="utf-8"))
-            self.assertTrue(report["ok"])
+            self.assertTrue(report["ok"], report.get("errors"))
+            self.assertEqual(report["result"]["pages"], 1 + len(ORDER_ROWS))
             self.assertEqual(report["action_code"], "separation")
             self.assertEqual(report["output_name"], produced.name)
             # the original source is not touched

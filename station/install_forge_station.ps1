@@ -75,6 +75,7 @@ foreach ($sub in @('inbox', 'outbox', 'jobs', 'launcher')) {
 Install-File (Join-Path $SourceRoot 'forge_bridge.py')       (Join-Path $bridgeDir 'forge_bridge.py')
 Install-File (Join-Path $SourceRoot 'forge_erp.py')          (Join-Path $bridgeDir 'forge_erp.py')
 Install-File (Join-Path $SourceRoot 'forge_separation_check.py') (Join-Path $bridgeDir 'forge_separation_check.py')
+Install-File (Join-Path $SourceRoot 'forge_separation_split.py') (Join-Path $bridgeDir 'forge_separation_split.py')
 Install-File (Join-Path $SourceRoot 'forge-bridge.json')     (Join-Path $bridgeDir 'forge-bridge.json')
 # Logon wrapper started by the ForgeStationBridge task: waits for the NAS,
 # authenticates with the stored Windows credential, maps X:/Y:/Z: and only
