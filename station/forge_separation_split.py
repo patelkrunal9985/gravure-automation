@@ -491,13 +491,14 @@ def _rewrite_stream_for_ink(data: bytes, resources: Any, reader: PdfReader,
                 operand_start = None
                 continue
             if op == b"Do":
-                # /XObjectName Do  -> map to per-ink name replacement.
+                # /XObjectName Do  -> keep original name, no renaming.
+                # XObject keys are unchanged on ink pages, so content streams
+                # keep their original Do references.
                 if operands and operands[-1][0] == "name":
                     raw_name = _decode_name(operands[-1][1])
-                    new_name = raw_name + "_" + target.key
                     edit_start = operand_start if operand_start is not None else start
                     add_edit(edit_start, end,
-                             b"/" + new_name.encode("ascii") + b" Do")
+                             b"/" + raw_name.encode("ascii") + b" Do")
                 operands = []
                 operand_start = None
                 continue
@@ -902,8 +903,8 @@ def _form_for_ink(name: str, raw: Any, form_obj: Any, reader: PdfReader, writer:
         effective_resources, reader, writer, target, image_map, form_map,
         parent_resources=parent_resources)
     ref = writer._add_object(new_form)
-    form_map[cache_key] = (new_name, ref)
-    return new_name, ref
+    form_map[cache_key] = (name, ref)
+    return name, ref
 
 
 # ---------------------------------------------------------------------------
