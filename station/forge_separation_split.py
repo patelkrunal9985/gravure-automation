@@ -785,13 +785,13 @@ def _clone_resources_for_ink(resources: Any, reader: PdfReader, writer: PdfWrite
             subtype = _decode_name(_resolve(_raw(xobj, "/Subtype"), reader) or "")
             subtype = subtype.lstrip("/")
             if subtype == "Image":
-                new_ref = _image_for_ink(str(xname), xraw, xobj, reader, writer,
-                                         target, image_map)
+                _, new_ref = _image_for_ink(str(xname), xraw, xobj, reader, writer,
+                                            target, image_map)
                 xo_new[NameObject(str(xname))] = new_ref
             elif subtype == "Form":
-                new_ref = _form_for_ink(str(xname), xraw, xobj, reader, writer,
-                                        target, image_map, form_map,
-                                        parent_resources=res)
+                _, new_ref = _form_for_ink(str(xname), xraw, xobj, reader, writer,
+                                           target, image_map, form_map,
+                                           parent_resources=res)
                 xo_new[NameObject(str(xname))] = new_ref
             else:
                 xo_new[NameObject(str(xname))] = _to_writer(xraw, writer)
