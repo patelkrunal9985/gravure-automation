@@ -672,12 +672,17 @@ def _extract_image_channel(img_obj: Any, reader: PdfReader, writer: PdfWriter,
 # resources per ink
 # ---------------------------------------------------------------------------
 
-def _source_cache_key(raw: Any, new_name: str) -> tuple[Any, ...]:
-    """Identity of a source XObject plus its local per-ink resource name."""
+def _source_cache_key(raw: Any, target_key: str) -> tuple[Any, ...]:
+    """Identity of a source XObject plus its target ink.
+
+    The target ink is part of the key so each ink page gets its own
+    per-ink XObject version.  XObject dictionary keys are NOT renamed -
+    they keep the original source name on every ink page.
+    """
     if isinstance(raw, IndirectObject):
         return ("ref", getattr(raw, "idnum", None),
-                getattr(raw, "generation", 0), new_name)
-    return ("direct", id(raw), new_name)
+                getattr(raw, "generation", 0), target_key)
+    return ("direct", id(raw), target_key)
 
 
 def _cleanup_color_space(cs: Any, writer: PdfWriter) -> Any:
@@ -763,6 +768,10 @@ def _clone_resources_for_ink(resources: Any, reader: PdfReader, writer: PdfWrite
     new_res[NameObject("/ColorSpace")] = cs_new
 
     # --- XObject: clone, replacing images / forms with per-ink versions ---
+    # XObject keys keep their original names on every ink page.  Each ink
+    # page has its own XObject dictionary, so /X1 on the cyan page points to
+    # a different per-ink image than /X1 on the magenta page.  Content
+    # streams keep their original Do references - no renaming needed.
     orig_xo = _resolve(_raw(res, "/XObject"), reader)
     xo_new = DictionaryObject()
     if isinstance(orig_xo, DictionaryObject):
@@ -770,25 +779,21 @@ def _clone_resources_for_ink(resources: Any, reader: PdfReader, writer: PdfWrite
             xraw = _raw(orig_xo, xname)
             xobj = _resolve(xraw, reader)
             if not isinstance(xobj, DictionaryObject):
-                new_name = str(xname) + "_" + target.key
-                xo_new[NameObject(new_name)] = _to_writer(xraw, writer)
+                xo_new[NameObject(str(xname))] = _to_writer(xraw, writer)
                 continue
             subtype = _decode_name(_resolve(_raw(xobj, "/Subtype"), reader) or "")
             subtype = subtype.lstrip("/")
             if subtype == "Image":
-                new_name, new_ref = _image_for_ink(xname, xraw, xobj, reader, writer,
-                                                   target, image_map)
-                xo_new[NameObject(new_name)] = new_ref
+                new_ref = _image_for_ink(str(xname), xraw, xobj, reader, writer,
+                                         target, image_map)
+                xo_new[NameObject(str(xname))] = new_ref
             elif subtype == "Form":
-                new_name, new_ref = _form_for_ink(xname, xraw, xobj, reader, writer,
-                                                  target, image_map, form_map,
-                                                  parent_resources=res)
-                xo_new[NameObject(new_name)] = new_ref
+                new_ref = _form_for_ink(str(xname), xraw, xobj, reader, writer,
+                                        target, image_map, form_map,
+                                        parent_resources=res)
+                xo_new[NameObject(str(xname))] = new_ref
             else:
-                # Content streams are rewritten to the per-ink name for every
-                # Do operator; keep the renamed resource for other subtypes.
-                new_name = str(xname) + "_" + target.key
-                xo_new[NameObject(new_name)] = _to_writer(xraw, writer)
+                xo_new[NameObject(str(xname))] = _to_writer(xraw, writer)
     new_res[NameObject("/XObject")] = xo_new
 
     return new_res
@@ -815,9 +820,13 @@ def _to_writer(value: Any, writer: PdfWriter) -> Any:
 
 def _image_for_ink(name: str, raw: Any, img_obj: Any, reader: PdfReader, writer: PdfWriter,
                    target: _InkTarget, image_map: dict[Any, Any]) -> tuple[str, Any]:
-    """Return (new xobject name, writer ref) for one image on one ink page."""
-    new_name = name + "_" + target.key
-    cache_key = _source_cache_key(raw, new_name)
+    """Return (original xobject name, writer ref) for one image on one ink page.
+
+    The returned name is the original source XObject name - it is NOT renamed
+    with an ink suffix.  Each ink page has its own XObject dictionary, so the
+    same name can map to different per-ink images on different pages.
+    """
+    cache_key = _source_cache_key(raw, target.key)
     if cache_key in image_map:
         return image_map[cache_key]
 
@@ -854,17 +863,21 @@ def _image_for_ink(name: str, raw: Any, img_obj: Any, reader: PdfReader, writer:
     else:
         ref = _blank_image(writer, target.sep_space_name)
 
-    image_map[cache_key] = (new_name, ref)
-    return new_name, ref
+    image_map[cache_key] = (name, ref)
+    return name, ref
 
 
 def _form_for_ink(name: str, raw: Any, form_obj: Any, reader: PdfReader, writer: PdfWriter,
                   target: _InkTarget, image_map: dict[Any, Any],
                   form_map: dict[Any, Any],
                   parent_resources: Any = None) -> tuple[str, Any]:
-    """Return (new xobject name, writer ref) for one form on one ink page."""
-    new_name = name + "_" + target.key
-    cache_key = _source_cache_key(raw, new_name)
+    """Return (original xobject name, writer ref) for one form on one ink page.
+
+    The returned name is the original source XObject name - it is NOT renamed
+    with an ink suffix.  Each ink page has its own XObject dictionary, so the
+    same name can map to different per-ink forms on different pages.
+    """
+    cache_key = _source_cache_key(raw, target.key)
     if cache_key in form_map:
         return form_map[cache_key]
 
