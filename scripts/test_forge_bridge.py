@@ -554,9 +554,20 @@ class TestSeparationRouting(BridgeTestBase):
                          "swft/FORGE Separation")
         self.assertIn("separation", config["source_inventory_actions"])
 
-    def test_launch_uses_the_ticket_of_the_action(self):
+    def test_a_local_action_is_launched_locally_not_through_ae(self):
+        script = self.tmp / "pitstop_gui_check.ps1"
+        script.write_text("param($InputPdf)\nexit 0", encoding="utf-8")
         bridge = self.make_bridge(extra={
-            "ae_ticket_by_action": {"separation": "swft/FORGE Separation"},
+            "local_actions": {
+                "separation": {
+                    "script": str(script),
+                    "powershell": "powershell.exe",
+                    "python": "python",
+                    "checker": "x",
+                    "profiles": "y",
+                    "separation_timeout_seconds": 7200,
+                }
+            }
         })
         in_dir = bridge.local_inbox / "separation"
         in_dir.mkdir(parents=True, exist_ok=True)
@@ -571,13 +582,81 @@ class TestSeparationRouting(BridgeTestBase):
         bridge._save_state()
         process = mock.Mock()
         process.poll.return_value = None
+        process.pid = 1234
         with mock.patch.object(forge_bridge.subprocess, "Popen",
                                return_value=process) as popen:
             bridge.launch()
+        # launch_local builds its own command; the script path must be in it
         command = popen.call_args[0][0]
-        self.assertEqual(command[5], "swft/FORGE Separation")
-        self.assertIn(str(in_dir / STAGED_NAME), command)
+        self.assertIn(str(script), command)
+        self.assertIn("-SeparateChannels", command)
         self.assertEqual(bridge.state[PASS_ID]["state"], "running")
+        self.assertEqual(bridge.state[PASS_ID]["runner"], "local")
+        self.assertEqual(bridge.state[PASS_ID]["local_pid"], 1234)
+
+    def test_a_local_action_uses_its_own_timeout_for_the_result_deadline(self):
+        script = self.tmp / "pitstop_gui_check.ps1"
+        script.write_text("param($InputPdf)\nexit 0", encoding="utf-8")
+        bridge = self.make_bridge(extra={
+            "result_timeout_seconds": 900,
+            "local_actions": {
+                "separation": {
+                    "script": str(script),
+                    "powershell": "powershell.exe",
+                    "python": "python",
+                    "checker": "x",
+                    "profiles": "y",
+                    "separation_timeout_seconds": 7200,
+                }
+            }
+        })
+        self.assertEqual(bridge.action_timeout("separation"), 7200.0)
+        self.assertEqual(bridge.action_timeout("process"), 900.0)
+
+    def test_a_restarted_bridge_stops_a_leftover_local_process_and_retries(self):
+        script = self.tmp / "pitstop_gui_check.ps1"
+        script.write_text("param($InputPdf)\nexit 0", encoding="utf-8")
+        bridge = self.make_bridge(extra={
+            "local_actions": {
+                "separation": {
+                    "script": str(script),
+                    "powershell": "powershell.exe",
+                    "python": "python",
+                    "checker": "x",
+                    "profiles": "y",
+                    "separation_timeout_seconds": 7200,
+                }
+            }
+        })
+        bridge.state[PASS_ID] = {
+            "pass_id": PASS_ID,
+            "action": "separation",
+            "source": STAGED_NAME,
+            "state": "running",
+            "attempts": 1,
+            "local_pid": 12345,
+            "started": forge_bridge.now(),
+            "updated": forge_bridge.now(),
+        }
+        bridge._save_state()
+        killed = []
+        real_taskkill = forge_bridge.subprocess.run
+
+        def capture(cmd, **kwargs):
+            killed.append(cmd)
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(forge_bridge.subprocess, "run", side_effect=capture):
+            again = self.make_bridge(extra={
+                "local_actions": bridge.local_actions,
+                "result_timeout_seconds": 900,
+            })
+        self.assertTrue(any("12345" in c for c in killed))
+        record = again.state[PASS_ID]
+        self.assertEqual(record["state"], "staged")
+        self.assertEqual(record["attempts"], 1)
+        self.assertNotIn("local_pid", record)
+        self.assertNotIn(PASS_ID, again.running)
 
     def test_separation_intake_writes_the_source_inventory_and_cleanup_removes_it(self):
         nas_action = self.nas_inbox / "separation"

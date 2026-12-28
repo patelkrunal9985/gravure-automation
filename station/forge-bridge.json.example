@@ -14,6 +14,17 @@
   "source_inventory_actions": [
     "separation"
   ],
+  "local_actions": {
+    "separation": {
+      "script": "C:\\gravure-automation\\station\\pitstop_gui_check.ps1",
+      "powershell": "powershell.exe",
+      "python": "C:\\Program Files\\Python312\\python.exe",
+      "checker": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\forge_separation_check.py",
+      "profiles": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\profiles.json",
+      "separation_timeout_seconds": 7200,
+      "check_timeout_seconds": 60
+    }
+  },
   "ae_user": "AE2211",
   "job_folder": "C:\\Esko\\bg_data_custom_v010\\dat\\Gravure\\Forge\\jobs",
   "java": "C:\\Program Files\\Java\\jre1.8.0\\bin\\java.exe",

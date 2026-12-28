@@ -3,13 +3,20 @@
   Installs the Forge station files on the Automation Engine box.
 
 .DESCRIPTION
-  Copies the station toolkit into the two places Automation Engine expects:
+  Copies the station toolkit into the places Automation Engine expects:
 
-    Forge-Process.ps1 + Forge-Separation.ps1 + forge-station.json -> <AE data>\Scripts\PowerShell\
-    Forge-Prepress.py + profiles.json                              -> <custom data>\dat\Gravure\
+    Forge-Process.ps1 + forge-station.json -> <AE data>\Scripts\PowerShell\
+    Forge-Prepress.py + profiles.json      -> <custom data>\dat\Gravure\
+    pitstop_gui_check.ps1                  -> repository station root (run
+                                             locally by forge_bridge.py)
 
   The existing profiles.json is backed up before it is replaced, because the
   older Assemble-ArtworkPdf.ps1 script reads the same file.
+
+  Separation now runs as a local action through pitstop_gui_check.ps1
+  (PitStop Pro 26.11 "Separate Channels - Preserve Spots" via the Acrobat
+  GUI). The old Forge-Separation.ps1 / forge_separation_split.py / AE
+  PITSTOPTASK path is retired and is no longer installed.
 
   Run it from the repository:  powershell -ExecutionPolicy Bypass -File station\install_forge_station.ps1
 #>
@@ -54,10 +61,13 @@ function Install-File([string] $From, [string] $To) {
 }
 
 Install-File (Join-Path $SourceRoot 'Forge-Process.ps1')    (Join-Path $scriptDir 'Forge-Process.ps1')
-Install-File (Join-Path $SourceRoot 'Forge-Separation.ps1') (Join-Path $scriptDir 'Forge-Separation.ps1')
 Install-File (Join-Path $SourceRoot 'forge-station.json')   (Join-Path $scriptDir 'forge-station.json')
 Install-File (Join-Path $SourceRoot 'Forge-Prepress.py')    (Join-Path $gravureDir 'Forge-Prepress.py')
 Install-File (Join-Path $SourceRoot 'profiles.json')        (Join-Path $gravureDir 'profiles.json')
+
+# The local separation runner drives PitStop Pro 26.11 through the Acrobat GUI.
+# It is run by forge_bridge.py as Administrator in the interactive session and
+# lives in the repository station root; forge-bridge.json references it there.
 
 # The bridge runs as Administrator and is the only part that touches the NAS.
 $bridgeDir = Join-Path $gravureDir 'Forge'
@@ -75,7 +85,6 @@ foreach ($sub in @('inbox', 'outbox', 'jobs', 'launcher')) {
 Install-File (Join-Path $SourceRoot 'forge_bridge.py')       (Join-Path $bridgeDir 'forge_bridge.py')
 Install-File (Join-Path $SourceRoot 'forge_erp.py')          (Join-Path $bridgeDir 'forge_erp.py')
 Install-File (Join-Path $SourceRoot 'forge_separation_check.py') (Join-Path $bridgeDir 'forge_separation_check.py')
-Install-File (Join-Path $SourceRoot 'forge_separation_split.py') (Join-Path $bridgeDir 'forge_separation_split.py')
 Install-File (Join-Path $SourceRoot 'forge-bridge.json')     (Join-Path $bridgeDir 'forge-bridge.json')
 # Logon wrapper started by the ForgeStationBridge task: waits for the NAS,
 # authenticates with the stored Windows credential, maps X:/Y:/Z: and only

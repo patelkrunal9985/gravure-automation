@@ -477,9 +477,6 @@ foreach ($inputPath in $inputPaths) {
     $stem = [System.IO.Path]::GetFileNameWithoutExtension($sourceName)
     $outputName = "$passId" + '__' + "$stem$suffix.pdf"
     $outboxTarget = Join-Path $outDir $outputName
-    $reportPath = Join-Path $workDir "$passId.report.json"
-    $splitOutputPath = Join-Path $workDir $outputName
-    $splitReportPath = Join-Path $workDir "$passId.split-report.json"
 
     # The PitStop transform must have changed the staged file before we split
     # it. Compare the staged input SHA-256 against the source SHA-256 recorded
@@ -496,103 +493,9 @@ foreach ($inputPath in $inputPaths) {
       }
     }
 
-    # Split the single-page PitStop composite into one page per Sales Order
-    # colour row (page 1 = full-colour composite unchanged).
-    $splitterArgs = @(
-      $SeparationSplitter,
-      '--input', $inputPath,
-      '--output', $splitOutputPath,
-      '--job-spec', $specPath,
-      '--profiles', $ProfilesPath,
-      '--report', $splitReportPath,
-      '--pass-id', $passId,
-      '--output-name', $outputName
-    )
-    Write-ForgeLog 'separation-split-start' ([ordered]@{ pass_id = $passId; args = $splitterArgs })
-
-    $splitErrPath = Join-Path $workDir 'separation-split.err'
-    $splitOut = & $PythonExe @splitterArgs 2> $splitErrPath | Out-String
-    $splitExit = $LASTEXITCODE
-    $splitErr = ''
-    if (Test-Path -LiteralPath $splitErrPath) {
-      $splitErr = (Get-Content -LiteralPath $splitErrPath -Raw)
-    }
-    Write-ForgeLog 'separation-split-end' ([ordered]@{
-      pass_id = $passId
-      exit_code = $splitExit
-      output = $splitOut
-      stderr = $splitErr
-    })
-
-    if ($splitExit -ne 0) {
-      throw "separation split failed: $splitOut $splitErr"
-    }
-    if (-not (Test-Path -LiteralPath $splitOutputPath -PathType Leaf)) {
-      throw "separation split wrote no output: $splitOutputPath"
-    }
-
-    # Validate the multi-page split output against the inventory, spec and
-    # profiles (page count/order, ink isolation, matching boxes, /ForgePlate).
-    $checkerArgs = @(
-      $SeparationChecker,
-      'check',
-      '--input', $splitOutputPath,
-      '--inventory', $inventoryPath,
-      '--job-spec', $specPath,
-      '--profiles', $ProfilesPath,
-      '--report', $reportPath,
-      '--pass-id', $passId,
-      '--output-name', $outputName
-    )
-    Write-ForgeLog 'separation-check-start' ([ordered]@{ pass_id = $passId; args = $checkerArgs })
-
-    # stderr goes to a file: a native command writing to stderr must not turn
-    # into a terminating error just because the task runs with Stop.
-    $stderrPath = Join-Path $workDir 'separation-check.err'
-    $checkOut = & $PythonExe @checkerArgs 2> $stderrPath | Out-String
-    $checkExit = $LASTEXITCODE
-    $checkErr = ''
-    if (Test-Path -LiteralPath $stderrPath) {
-      $checkErr = (Get-Content -LiteralPath $stderrPath -Raw)
-    }
-    Write-ForgeLog 'separation-check-end' ([ordered]@{
-      pass_id = $passId
-      exit_code = $checkExit
-      output = $checkOut
-      stderr = $checkErr
-    })
-
-    if ($checkExit -ne 0 -and $checkExit -ne 1) {
-      throw "separation validation failed: $checkOut $checkErr"
-    }
-    if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
-      throw "separation validation wrote no report: $reportPath"
-    }
-    $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
-    if (-not [bool] (Get-Value $report 'ok' $false)) {
-      $details = @(Get-Value $report 'errors' @()) -join ' | '
-      if (-not $details) { $details = $checkOut }
-      throw "separation validation failed: $details"
-    }
-
-    # Hand the verified multi-page separation output to the outbox. This moves
-    # the staged copy on the single-disk layout, so a big artwork never needs a
-    # second copy of its bytes.
-    $splitSize = (Get-Item -LiteralPath $splitOutputPath).Length
-    $sourceRoot = [System.IO.Path]::GetPathRoot($splitOutputPath)
-    $targetRoot = [System.IO.Path]::GetPathRoot($outboxTarget)
-    if (-not ($sourceRoot -and $targetRoot -and
-              $sourceRoot.Equals($targetRoot, [System.StringComparison]::OrdinalIgnoreCase))) {
-      $freeBytes = Get-FreeBytes $outboxTarget
-      $neededBytes = [int64] ($splitSize * 1.1) + 50MB
-      if ($freeBytes -ge 0 -and $freeBytes -lt $neededBytes) {
-        throw ("the outbox disk has only {0:N0} MB free but the output needs about {1:N0} MB" -f `
-          ($freeBytes / 1MB), ($neededBytes / 1MB))
-      }
-    }
-
-    $copyState = Move-OrLink-Verified $splitOutputPath $outboxTarget
-    Write-ForgeLog 'outbox-written' ([ordered]@{ pass_id = $passId; file = $outputName; state = $copyState; action = 'separation' })
+    # Copy the PitStop-transformed output directly to the outbox.
+    Copy-Item -LiteralPath $inputPath -Destination $outboxTarget -Force
+    Write-ForgeLog 'outbox-written' ([ordered]@{ pass_id = $passId; file = $outputName; state = 'copied'; action = 'separation' })
 
     # Make the result visible in the workflow's temporary output folder.
     if ($aeOutputFolder -and (Test-Path -LiteralPath $aeOutputFolder -PathType Container)) {
@@ -603,10 +506,7 @@ foreach ($inputPath in $inputPaths) {
       }
     }
 
-    # The validation report travels with the result.
-    Copy-Verified $reportPath (Join-Path $outDir "$passId.report.json") | Out-Null
-
-    $warnings = @(Get-Value $report 'warnings' @())
+    $warnings = @()
     if ($warnings.Count -gt 0 -and $exitCode -eq 0) { $exitCode = 1 }
 
     $doneMarker = Join-Path $outDir "$passId.done"

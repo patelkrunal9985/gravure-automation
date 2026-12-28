@@ -57,6 +57,15 @@ Editor, RunList Editor and Script Runner were installed from
 `C:\Esko\bg_prog_fastserver_v222\webapps\downloads` on 2026-12-26. Keep that
 folder and its seven 22.11 installers intact for repair/reinstall.
 
+**PitStop Pro 26.11 built-in Action Lists** live at
+`C:\Program Files\Adobe\Acrobat DC\Acrobat\plug_ins\Enfocus\PitStop Pro Resources\Action Lists`
+(for example `Page\Separate channels - preserve spots.eal`). The AE 22.11
+server's own list is older at
+`C:\Esko\bg_data_fastserver_v100\PitStop\Action Lists\`. Copy an action list
+from the PitStop Pro 26.11 folder into the AE server's Action Lists folder
+when an AE `PITSTOPTASK` needs a newer built-in action; keep both folders
+intact for future workflow authoring.
+
 ## Why there is a bridge
 
 The Automation Engine master services run as the `BGSYSTEM` service account.
@@ -101,13 +110,13 @@ shared station becomes contended.
 | File | Where it lives on the station | What it does |
 |---|---|---|
 | `Forge-Process.ps1` | `<engine data>\Scripts\PowerShell\` | The Run Script task calls this. It reads the job spec, runs the prepress, writes the result into the local outbox and writes the `.done` / `.error` marker. |
-| `Forge-Separation.ps1` | `<engine data>\Scripts\PowerShell\` | The Run Script task of `swft/FORGE Separation` calls this after the PitStop separation task. It splits the transformed single-page composite into the multi-page separation PDF, validates it against `<pass id>.source.json`, the job spec and `profiles.json`, files the result and report in the outbox and writes the `.done` / `.error` marker. |
-| `forge-station.json` | next to `Forge-Process.ps1` | All station settings: local staging roots, python path, prepress script, separation checker and splitter, log folder, CDR converter. |
+| `Forge-Separation.ps1` | `<engine data>\Scripts\PowerShell\` | Retired. The old `swft/FORGE Separation` workflow (PITSTOPTASK + this Run Script) is no longer used: AE 22.11 cannot run the PitStop 26.11 separation action list and its output failed in Adobe with error 18. Separation now runs as a local action on this station. |
+| `pitstop_gui_check.ps1` | `station\` | Runs PitStop Pro 26.11's "Separate Channels - Preserve Spots" action through the Acrobat GUI on a temp copy of the staged PDF, validates the input is unchanged, and writes `<name>.separations.pdf`. The bridge calls it with `-SkipChecks -SeparateChannels` for the `separation` action. |
+| `forge-station.json` | next to `Forge-Process.ps1` | All station settings: local staging roots, python path, prepress script, log folder, CDR converter. The separation checker/splitter entries are retired. |
 | `Forge-Prepress.py` | `<custom data>\dat\Gravure\` | The prepress core: scales the artwork to the repeat the order asks for, sets trim / bleed / media boxes, writes the JSON report. |
 | `profiles.json` | `<custom data>\dat\Gravure\` | Bleed, trap profile, separation order, `ink_map`, effective resolution floor, per customer / substrate overrides. |
 | `forge_bridge.py` | `<custom data>\dat\Gravure\Forge\` | The NAS ↔ engine bridge. Polls the NAS inbox, copies files in, writes the separation source inventory, starts the action's workflow, copies the result back. |
-| `forge_separation_check.py` | `<custom data>\dat\Gravure\Forge\` | Read-only PDF colour-space checker for Separation: builds `<pass id>.source.json` before launch and validates the multi-page separation output after the split. Parses object metadata only and never loads stream payloads. |
-| `forge_separation_split.py` | `<custom data>\dat\Gravure\Forge\` | Splits the single-page PitStop composite into page 1 (full-colour composite) plus one page per Sales Order cylinder colour row, in cylinder order. |
+| `forge_separation_check.py` | `<custom data>\dat\Gravure\Forge\` | Read-only PDF colour-space checker for Separation: builds `<pass id>.source.json` before launch and validates the multi-page separation output after the split. `check_pitstop_pdf` validates PitStop's multi-page output (page 1 composite + one page per printing ink, PitStop page order, 0.1 pt box tolerance). Parses object metadata only and never loads stream payloads. |
 | `forge_nas_startup.ps1` | next to the bridge | Logon wrapper started by the scheduled task. Waits for the NAS, opens the SMB session with the stored Windows credential, maps X:/Y:/Z:, verifies the inbox/outbox, then starts the bridge. Log: `forge-startup.log`. |
 | `forge-bridge.json` | next to the bridge | Bridge settings: NAS roots, local root, engine host, ticket, java, job folder, result timeout, retries, the ERPNext fallback. |
 | `forge_erp.py` | next to the bridge | Read-only ERPNext client, used only by the fallback below. |
@@ -576,56 +585,69 @@ or, on failure:
 
 `Separation` is a second Forge action on the Files tab (action code
 `separation`, suffix `_separation`, result state `Converted`, live row in
-`Gravure Settings → Forge → forge_actions`). It uses its own workflow ticket,
-`swft/FORGE Separation`, and leaves `swft/FORGE Process` and
-`Forge-Process.ps1` untouched. The bridge selects the workflow per action
-through `ae_ticket_by_action` in `forge-bridge.json`.
+`Gravure Settings → Forge → forge_actions`). It no longer runs through the
+Automation Engine: AE 22.11 cannot run the PitStop 26.11 separation action
+list (`Error 3208: The Action List is not fully understood`) and the old AE
+`PITSTOPTASK` output (`Forge Separation.eal`, action 4339 `Convert process
+to DeviceN`) failed in Adobe with error 18.
+
+Instead the bridge runs separation as a **local action**: it stages the PDF
+locally (exactly as before), then runs `station\pitstop_gui_check.ps1`
+`-SkipChecks -SeparateChannels` on the staged copy. The script drives PitStop
+Pro 26.11's "Separate Channels - Preserve Spots" action through the Acrobat
+GUI (Action Lists panel, Run invoked via UIA `InvokePattern`, PieceInfo dialog
+answered with Enter). It writes the separated multi-page PDF into a private
+work folder; the bridge then validates it with
+`forge_separation_check.py check_pitstop_pdf` and files the result, report and
+done marker into the local outbox (delivered to the NAS outbox afterwards).
 
 ```
-Start -> PITSTOPTASK (Forge Separation.eal, in place) -> RUNSCRIPT (Forge-Separation.ps1) -> OK
+Start -> bridge stages PDF -> pitstop_gui_check.ps1 -SeparateChannels ->
+       check_pitstop_pdf -> outbox/<pass id>__<stem>_separation.pdf +
+       <pass id>.report.json + <pass id>.done
 ```
 
-- `Forge Separation.eal` is built by `ae\build_separation_action_list.py`:
-  PitStop action 4339 `Convert process to DeviceN` with option `/0 1`
-  ("Keep overprint behaviour"), which preserves every source DeviceN /
-  Separation colour space, including non-printing spaces (`Kre *`,
-  `Dimensions and text`, `None`). Option `/0 0` is not used: it produced
-  degenerate DeviceN namesets.
-- Before launching the workflow the bridge writes the small
-  `<pass id>.source.json` sidecar next to the local staged PDF for actions in
-  `source_inventory_actions`. It records source SHA-256, size, page count,
-  top-level Separation names and DeviceN namesets. The checker walks PDF
-  object metadata without reading stream payloads, so a 1 GB artwork is not
-  loaded into memory.
-- `Forge-Separation.ps1` first runs `forge_separation_split.py` to split the
-  transformed single-page composite into one full-colour composite page plus
-  one isolated page per Sales Order colour row (cylinder order), then runs
-  `forge_separation_check.py check`: the separated PDF must be a different
-  file from the source, have `1 + len(separations)` pages, the same page
-  boxes on every page, the full source Separation / DeviceN spaces on page 1,
-  each cylinder colour row's printing ink present on its page, PDF only and
-  free of `/ForgePlate`. Colours are matched via `profiles.json` `ink_map` /
-  Pantone matching. `Kre *`, `Dimensions and text`, `None` and `All` are never
-  accepted as printing inks. Added spaces (for example
-  `Cyan/Magenta/Yellow/Black`) are reported but allowed.
+- `pitstop_gui_check.ps1` runs the action on a temp copy (never the input
+  PDF), removes non-printing colour pages (`Kre *`, `Dimensions and text`,
+  `None`, `All`), and saves `<name>.separations.pdf`. With `-SkipChecks` it
+  runs only the separation action. It opens the Action Lists panel and sets
+  "Show results" to "Always" automatically. The input PDF is never saved or
+  changed; the script verifies SHA-256 before/after.
+- Before launching, the bridge writes `<pass id>.source.json` next to the
+  local staged PDF (source SHA-256, size, page count, Separation names,
+  DeviceN namesets). The checker walks PDF object metadata without reading
+  stream payloads, so a large artwork is not loaded into memory.
+- `check_pitstop_pdf` validates PitStop's output: page 1 is the full-colour
+  composite preserving all source Separation/DeviceN spaces; pages 2..N each
+  carry exactly one printing ink in PitStop's own order (not cylinder order);
+  page boxes match page 1 within 0.1 pt; every Sales Order colour row's ink
+  has its own page; the output differs from the source; no `/ForgePlate`.
 - On success the verified multi-page PDF is filed as
   `<pass id>__<source stem>_separation.pdf` under `outbox\separation\` with
   `<pass id>.report.json` (`tool: forge-separation`, action `separation`) and
   `<pass id>.done`; failures write `<pass id>.error`. The report is archived
-  by the bridge into `reports_dir` like the Process report. The bridge
-  removes `<pass id>.source.json` with the pass's other local staging files.
+  by the bridge into `reports_dir`. The bridge removes `<pass id>.source.json`
+  with the pass's other local staging files.
+- The old `Forge-Separation.ps1` / `forge_separation_split.py` / AE
+  `PITSTOPTASK` path is retired and must not be re-introduced. PitStop's
+  valid reference output is page 1 composite + one page per printing ink in
+  PitStop order (Cyan, Magenta, Yellow, Black, then spot inks); it is not
+  cylinder order and page boxes differ by ~0.003 pt, which the old checker
+  rejected — hence `check_pitstop_pdf` with 0.1 pt tolerance.
 - The worker never sends a source file to the station for editing; only the
   staged copy is transformed. The original artwork is never moved, modified
   or deleted, and the worker saves the result next to the source as
   `<source stem>_separation.pdf` and records `Converted` on the file row.
 
 The bridge waits for the station `.done` / `.error` marker for
-`result_timeout_seconds` (15 minutes) before treating a pass as failed, so a
-long separation is not relaunched while it is still running. `max_attempts`
-limits how often a task is launched for the same pass.
+`action_timeout` (the local action's `separation_timeout_seconds`, default
+7200 s / 2 hours) before treating a pass as failed, so a long separation is
+not relaunched while it is still running. `max_attempts` limits how often a
+task is launched for the same pass. A bridge restart while a local action is
+running stops the leftover process and retries immediately.
 
-`ae\build_separation_workflow.py` builds and saves the workflow ticket; the
-AE workflow must be saved before live Separation passes are queued.
+`ae\build_separation_workflow.py` and the `swft/FORGE Separation` ticket are
+kept in the repo for reference but are not used by live separation passes.
 
 ## CDR input
 

@@ -81,6 +81,18 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def source_stem(staged_name: str) -> str:
+    """Stem of a staged source name (``<pass>__<source filename>``).
+
+    The trailing space before ``.pdf`` in a real artwork name is part of the
+    stem and is preserved, exactly like the worker's ``os.path.splitext``.
+    """
+    name = str(staged_name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if "__" in name:
+        name = name.split("__", 1)[1]
+    return Path(name).stem
+
+
 def load_config(path: Path = CONFIG_PATH) -> dict:
     if not path.is_file():
         raise SystemExit(f"forge bridge configuration is missing: {path}")
@@ -120,6 +132,18 @@ class Bridge:
             for code in (config.get("source_inventory_actions") or [])
             if str(code).strip()
         }
+        # Actions that run on this station directly instead of through the
+        # Automation Engine.  Separation uses PitStop Pro 26.11's
+        # "Separate Channels - Preserve Spots" action through the Acrobat GUI
+        # (pitstop_gui_check.ps1), because AE 22.11 cannot run the 26.11
+        # action list and the old AE PITSTOPTASK output failed in Adobe.
+        self.local_actions = {
+            str(code).strip().lower(): dict(spec)
+            for code, spec in (config.get("local_actions") or {}).items()
+            if str(code).strip() and isinstance(spec, dict)
+        }
+        self.local_work = Path(config.get("work_dir", str(self.local_root / "work")))
+        self.local_logs: dict[str, object] = {}
         self.ae_user = str(config.get("ae_user", ""))
         self.job_folder = str(config.get("job_folder", ""))
         self.java = str(config.get("java", ""))
@@ -146,7 +170,8 @@ class Bridge:
     # ------------------------------------------------------------------ setup
 
     def prepare(self) -> None:
-        for folder in (self.local_inbox, self.local_outbox, self.local_jobs):
+        for folder in (self.local_inbox, self.local_outbox, self.local_jobs,
+                       self.local_work):
             folder.mkdir(parents=True, exist_ok=True)
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -154,10 +179,23 @@ class Bridge:
         # child process after the restart. Put those passes back in the queue;
         # a result marker that is already in the outbox is delivered first
         # (see deliver_ready), otherwise the pass is retried after the normal
-        # retry delay.
+        # retry delay.  A local action has no AE task to wait for: stop any
+        # process it left behind and retry immediately.
         recovered = False
         for record in self.state.values():
             if isinstance(record, dict) and record.get("state") == "running":
+                action = str(record.get("action") or "").strip().lower()
+                if action in self.local_actions:
+                    self._kill_stored_local(record)
+                    record["state"] = "staged"
+                    record["reason"] = (
+                        "the bridge restarted while the local Gravure Automation "
+                        "task was running"
+                    )
+                    record["next_attempt"] = now()
+                    record["updated"] = now()
+                    recovered = True
+                    continue
                 record["state"] = "staged"
                 record["reason"] = "the bridge restarted while the Gravure Automation task was running"
                 record["next_attempt"] = self.result_deadline(record).strftime(
@@ -168,6 +206,22 @@ class Bridge:
         if recovered:
             self._save_state()
 
+    def is_local_action(self, action: str) -> bool:
+        return str(action or "").strip().lower() in self.local_actions
+
+    def action_timeout(self, action: str) -> float:
+        """Timeout of an action: the local action's own value when set."""
+        spec = self.local_actions.get(str(action or "").strip().lower())
+        if spec:
+            for key in ("timeout_seconds", "separation_timeout_seconds"):
+                try:
+                    value = float(spec.get(key) or 0)
+                except (TypeError, ValueError):
+                    value = 0
+                if value > 0:
+                    return value
+        return self.result_timeout_seconds
+
     def result_deadline(self, record: dict) -> datetime:
         """Latest time to wait for the done/error marker of a pass.
 
@@ -175,16 +229,37 @@ class Bridge:
         the marker has to be awaited for the configured result timeout before
         a pass is treated as failed or retried.
         """
+        timeout = self.action_timeout(record.get("action", ""))
         started = record.get("started")
         if started:
             try:
                 base = datetime.fromisoformat(str(started).replace("Z", "+00:00"))
                 if base.tzinfo is None:
                     base = base.replace(tzinfo=timezone.utc)
-                return base + timedelta(seconds=self.result_timeout_seconds)
+                return base + timedelta(seconds=timeout)
             except ValueError:
                 pass
-        return datetime.now(timezone.utc) + timedelta(seconds=self.result_timeout_seconds)
+        return datetime.now(timezone.utc) + timedelta(seconds=timeout)
+
+    def _kill_stored_local(self, record: dict) -> None:
+        """Best-effort stop of a local action process left by a previous run."""
+        try:
+            pid = int(record.get("local_pid") or 0)
+        except (TypeError, ValueError):
+            pid = 0
+        if pid <= 0:
+            return
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        record.pop("local_pid", None)
 
     def _load_state(self) -> None:
         if self.state_path.is_file():
@@ -508,6 +583,9 @@ class Bridge:
                 record["state"] = "lost"
                 record["updated"] = now()
                 continue
+            if self.is_local_action(action):
+                self.launch_local(pass_id, record, action, local_file)
+                continue
             ticket = self.ticket_for_action(action)
             command = [
                 self.java,
@@ -547,6 +625,232 @@ class Bridge:
                      ticket=ticket)
             self._save_state()
 
+    def launch_local(self, pass_id: str, record: dict, action: str,
+                     local_file: Path) -> None:
+        """Runs a local action (Separation) through the PitStop Pro GUI script.
+
+        The script works on the local staged copy only and writes the
+        separated PDF into a private work folder.  The bridge validates it
+        with ``check_pitstop_pdf`` and only then files the output, report and
+        done marker in the local outbox.
+        """
+        spec = self.local_actions.get(str(action).strip().lower()) or {}
+        required = {
+            "script": str(spec.get("script") or ""),
+            "python": str(spec.get("python") or ""),
+            "checker": str(spec.get("checker") or ""),
+            "profiles": str(spec.get("profiles") or ""),
+        }
+        missing = [name for name, value in required.items() if not value]
+        if missing:
+            reason = (f"the local {action} action is missing configuration: "
+                      + ", ".join(missing))
+            self.log("launch-failed", pass_id=pass_id, action=action, reason=reason)
+            record["state"] = "error"
+            record["reason"] = reason
+            record["updated"] = now()
+            self._save_state()
+            return
+        script = Path(required["script"])
+        if not script.is_file():
+            reason = f"the local {action} script is missing: {script}"
+            self.log("launch-failed", pass_id=pass_id, action=action, reason=reason)
+            record["state"] = "error"
+            record["reason"] = reason
+            record["updated"] = now()
+            self._save_state()
+            return
+        work_dir = self.local_work / pass_id
+        try:
+            if work_dir.exists():
+                shutil.rmtree(work_dir)
+            work_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            reason = f"the local {action} work folder could not be prepared: {error}"
+            self.log("launch-failed", pass_id=pass_id, action=action, reason=reason)
+            record["state"] = "error"
+            record["reason"] = reason
+            record["updated"] = now()
+            self._save_state()
+            return
+        stem = source_stem(record.get("source") or local_file.name)
+        output_name = f"{pass_id}__{stem}_separation.pdf"
+        work_output = work_dir / output_name
+        pitstop_report = work_dir / f"{pass_id}.pitstop.json"
+        log_path = work_dir / f"{pass_id}.log"
+        powershell = str(spec.get("powershell") or "powershell.exe")
+        try:
+            separation_timeout = int(
+                spec.get("separation_timeout_seconds")
+                or spec.get("timeout_seconds")
+                or 7200
+            )
+        except (TypeError, ValueError):
+            separation_timeout = 7200
+        try:
+            check_timeout = int(spec.get("check_timeout_seconds") or 60)
+        except (TypeError, ValueError):
+            check_timeout = 60
+        command = [
+            powershell,
+            "-NoProfile",
+            "-ExecutionPolicy", "Bypass",
+            "-File", str(script),
+            "-InputPdf", str(local_file),
+            "-SkipChecks",
+            "-SeparateChannels",
+            "-SeparatedPdfPath", str(work_output),
+            "-ReportPath", str(pitstop_report),
+            "-TimeoutSeconds", str(check_timeout),
+            "-SeparationTimeoutSeconds", str(separation_timeout),
+        ]
+        log_handle = None
+        try:
+            log_handle = log_path.open("w", encoding="utf-8")
+            process = subprocess.Popen(
+                command,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+        except OSError as error:
+            if log_handle is not None:
+                try:
+                    log_handle.close()
+                except OSError:
+                    pass
+            reason = f"the local {action} task could not be started: {error}"
+            self.log("launch-failed", pass_id=pass_id, action=action, reason=reason)
+            record["state"] = "error"
+            record["reason"] = reason
+            record["updated"] = now()
+            self._save_state()
+            return
+        self.running[pass_id] = process
+        self.local_logs[pass_id] = log_handle
+        record["state"] = "running"
+        record["runner"] = "local"
+        record["started"] = now()
+        record["attempts"] = int(record.get("attempts", 0)) + 1
+        record["local_pid"] = process.pid
+        record["work_dir"] = str(work_dir)
+        record["output_name"] = output_name
+        record.pop("reason", None)
+        record["updated"] = now()
+        self.log("launch", pass_id=pass_id, action=action, file=record["source"],
+                 runner="local", script=str(script))
+        self._save_state()
+
+    def finalize_local(self, pass_id: str, record: dict, code: int,
+                       output: str) -> None:
+        """Validates a finished local separation run and files its markers.
+
+        ``pitstop_gui_check.ps1`` writes the separated PDF and its PitStop
+        report into the private work folder, but it does not write the
+        ``.done`` / ``.error`` markers the worker waits for. This method runs
+        ``check_pitstop_pdf`` on the work output, then files the validated PDF,
+        the combined report and the completion marker into the local outbox so
+        ``deliver`` can hand them to the NAS outbox.
+        """
+        action = record.get("action", "separation")
+        out_dir = self.local_outbox / action
+        out_dir.mkdir(parents=True, exist_ok=True)
+        work_dir = Path(record.get("work_dir") or "")
+        output_name = record.get("output_name") or f"{pass_id}__separation.pdf"
+        work_output = work_dir / output_name if work_dir else None
+        pitstop_report = work_dir / f"{pass_id}.pitstop.json" if work_dir else None
+        report_path = out_dir / f"{pass_id}.report.json"
+        log_path = Path(record.get("work_dir") or "") / f"{pass_id}.log" if record.get("work_dir") else None
+
+        def fail(reason: str) -> None:
+            marker = out_dir / f"{pass_id}.error"
+            try:
+                marker.write_text(reason, encoding="utf-8")
+            except OSError as error:
+                self.log("error-marker-failed", pass_id=pass_id, reason=str(error))
+            record["state"] = "error"
+            record["reason"] = reason
+            record["updated"] = now()
+            self.log("local-finalize-failed", pass_id=pass_id, reason=reason)
+
+        try:
+            from forge_separation_check import check_pitstop_pdf  # noqa: WPS433
+        except Exception as error:
+            fail(f"the separation checker could not be imported: {error}")
+            return
+
+        if not work_output or not work_output.is_file():
+            fail(f"the local {action} run produced no output PDF")
+            return
+
+        spec_path = self.local_inbox / action / f"{pass_id}.job.json"
+        inventory_path = self.local_inbox / action / f"{pass_id}.source.json"
+        profiles_path = Path(str(self.local_actions.get(action, {}).get("profiles") or ""))
+        if not profiles_path.is_file():
+            profiles_path = None
+
+        report = check_pitstop_pdf(
+            input_path=work_output,
+            inventory_path=inventory_path if inventory_path.is_file() else None,
+            job_spec_path=spec_path if spec_path.is_file() else None,
+            profiles_path=profiles_path,
+            report_path=report_path,
+            pass_id=pass_id,
+            output_name=output_name,
+            pitstop_report_path=pitstop_report if pitstop_report and pitstop_report.is_file() else None,
+        )
+
+        # Combine the bridge's own validation report with the PitStop report and
+        # the script log so the operator has the full picture.
+        combined = dict(report)
+        combined["ok"] = bool(report.get("ok")) and code == 0
+        combined["exit_code"] = code
+        combined["launcher_output"] = output.strip()[-2000:] if output.strip() else None
+        if log_path and log_path.is_file():
+            try:
+                combined["script_log"] = log_path.read_text(encoding="utf-8", errors="replace")[-4000:]
+            except OSError:
+                pass
+        try:
+            write_report_path = report_path
+            text = json.dumps(combined, indent=2, ensure_ascii=False, sort_keys=False)
+            tmp = write_report_path.with_name(write_report_path.name + ".tmp")
+            tmp.write_text(text + "\n", encoding="utf-8")
+            tmp.replace(write_report_path)
+        except OSError as error:
+            fail(f"the validation report could not be written: {error}")
+            return
+
+        if not report.get("ok") or code != 0:
+            reason = (
+                f"the local {action} run failed (exit {code}); "
+                + "; ".join(report.get("errors") or []) or "validation failed"
+            )
+            fail(reason)
+            return
+
+        # File the validated PDF next to the report, never overwriting
+        # different content. output_name already carries the pass prefix.
+        try:
+            state = self.copy_verified(work_output, out_dir / output_name)
+            self.log("local-output-filed", pass_id=pass_id, file=output_name, state=state)
+        except (OSError, FileExistsError) as error:
+            fail(f"the validated output could not be filed: {error}")
+            return
+
+        done = out_dir / f"{pass_id}.done"
+        try:
+            done.write_text("ok", encoding="utf-8")
+        except OSError as error:
+            fail(f"the done marker could not be written: {error}")
+            return
+        record["state"] = "finished"
+        record["updated"] = now()
+        self.log("local-finished", pass_id=pass_id, action=action,
+                 output=output_name, pages=report.get("result", {}).get("pages"))
+
     # ---------------------------------------------------------------- delivery
 
     def collect_output(self, action: str, pass_id: str) -> Path | None:
@@ -564,9 +868,10 @@ class Bridge:
         nas_dir = self.nas_outbox / action
         marker = self.collect_output(action, pass_id)
         if marker is None:
+            timeout = self.action_timeout(action)
             reason = (
                 "the Gravure Automation task did not produce a result within "
-                f"{int(self.result_timeout_seconds // 60)} minute(s); "
+                f"{int(timeout // 60)} minute(s); "
                 "the station script did not write a done or error marker"
             )
             now_dt = datetime.now(timezone.utc)
@@ -783,6 +1088,8 @@ class Bridge:
                 if output.strip():
                     record["launcher_output"] = output.strip()[-2000:]
                 self.running.pop(pass_id, None)
+                if record.get("runner") == "local":
+                    self.finalize_local(pass_id, record, code, output)
                 self.deliver(pass_id, record)
             self.retry_cleanup()
             return {

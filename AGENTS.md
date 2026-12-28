@@ -82,6 +82,13 @@ are in `station/README.md` → "Installed station authoring tools".
   `classes\runscriptprefapp.jar`)
 - Enfocus PitStop Pro 26.11 (Acrobat plug-in) and Adobe Acrobat (64-bit)
   26.003.22210
+- **PitStop Pro 26.11 built-in Action Lists**:
+  `C:\Program Files\Adobe\Acrobat DC\Acrobat\plug_ins\Enfocus\PitStop Pro Resources\Action Lists`
+  (e.g. `Page\Separate channels - preserve spots.eal`). The AE 22.11
+  server's own list is older at
+  `C:\Esko\bg_data_fastserver_v100\PitStop\Action Lists\`; copy an action
+  list from the PitStop Pro 26.11 folder when a newer built-in action is
+  needed for an AE `PITSTOPTASK`, and keep both folders as reference.
 
 Keep `C:\Esko\bg_prog_fastserver_v222\webapps\downloads` (the seven 22.11
 installers) intact for repair/reinstall. Installing these tools does not change
